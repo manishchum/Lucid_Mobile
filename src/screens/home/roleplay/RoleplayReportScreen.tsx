@@ -17,6 +17,7 @@ import { RoleplayAssessment, RoleplaySession } from "../../../api/roleplay";
 import { STACK_ROUTES, APP_ROUTES } from "../../../navigations/Routes";
 import { useFeatureGating, FEATURES } from "../../../hooks/useFeatureGating";
 import { eventBus } from "../../../utils/EventBus";
+import { BulletLinesText } from "../../../components/reports/BulletLinesText";
 
 // ── Clean SVG Circular Score Progress Ring ──────────────────────────────────────
 const ScoreRing = ({
@@ -232,7 +233,12 @@ export default function RoleplayReportScreen({
               <MaterialCommunityIcons name="text-box-outline" size={16} color="#4F46E5" />
               <Text style={styles.cardSubHeaderTitle}>Executive Feedback</Text>
             </View>
-            <Text style={styles.summaryText}>{summary}</Text>
+            <BulletLinesText
+              text={summary}
+              textColor="#475569"
+              bulletColor="#4F46E5"
+              textStyle={styles.summaryText}
+            />
           </View>
         </View>
 
@@ -279,7 +285,12 @@ export default function RoleplayReportScreen({
                     </View>
 
                     {param.feedback ? (
-                      <Text style={styles.paramFeedbackText}>{param.feedback}</Text>
+                      <BulletLinesText
+                        text={param.feedback}
+                        textColor="#475569"
+                        bulletColor={barColor}
+                        textStyle={styles.paramFeedbackText}
+                      />
                     ) : null}
                   </View>
                 );

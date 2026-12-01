@@ -1429,22 +1429,6 @@ export default function ModuleQuizScreen({
               />
               <Text style={styles.primaryCTAText}>Return to Sprint</Text>
             </TouchableOpacity>
-
-            {!passed && (
-              <TouchableOpacity
-                style={styles.secondaryCTA}
-                onPress={handleRetry}
-                activeOpacity={0.85}
-              >
-                <MaterialCommunityIcons
-                  name="refresh"
-                  size={18}
-                  color="#475569"
-                  style={{ marginRight: 6 }}
-                />
-                <Text style={styles.secondaryCTAText}>Retake Assessment</Text>
-              </TouchableOpacity>
-            )}
           </View>
         </ScrollView>
         <Confetti visible={showConfetti} />

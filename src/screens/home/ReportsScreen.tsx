@@ -35,6 +35,7 @@ import { getUserRoleplayReports, RoleplaySession } from "../../api/roleplay";
 import { eventBus } from "../../utils/EventBus";
 import { useRealtimeSubscription } from "../../hooks/useRealtimeSubscription";
 import { ModuleCardItem } from "../../components/reports/ModuleCardItem";
+import { BulletLinesText } from "../../components/reports/BulletLinesText";
 import { STACK_ROUTES, APP_ROUTES } from "../../navigations/Routes";
 
 // Global in-memory cache for reports to prevent skeleton on revisit
@@ -1368,7 +1369,14 @@ export default function ReportsScreen() {
                         {isExpanded && (
                           <View style={styles.rpExpandedContent}>
                             {assessment?.summary ? (
-                              <Text style={styles.rpSummaryText}>{assessment.summary}</Text>
+                              <View style={{ marginBottom: 12 }}>
+                                <BulletLinesText
+                                  text={assessment.summary}
+                                  textColor="#475569"
+                                  bulletColor="#4F46E5"
+                                  textStyle={{ fontSize: 13, lineHeight: 19 }}
+                                />
+                              </View>
                             ) : null}
 
                             {/* Parameter Breakdown */}
@@ -1390,7 +1398,14 @@ export default function ReportsScreen() {
                                       />
                                     </View>
                                     {param.feedback ? (
-                                      <Text style={styles.rpParamFeedback}>{param.feedback}</Text>
+                                      <View style={{ marginTop: 4 }}>
+                                        <BulletLinesText
+                                          text={param.feedback}
+                                          textColor="#64748B"
+                                          bulletColor="#4F46E5"
+                                          textStyle={{ fontSize: 12, lineHeight: 18 }}
+                                        />
+                                      </View>
                                     ) : null}
                                   </View>
                                 ))}
@@ -1526,7 +1541,7 @@ export default function ReportsScreen() {
                                 {sub.items?.map((item: string, itemIdx: number) => (
                                   <View key={itemIdx} style={styles.bulletItem}>
                                     <Text style={[styles.bulletPoint, { color: textColor }]}>
-                                      -
+                                      •
                                     </Text>
                                     <Text style={styles.bulletText}>{item}</Text>
                                   </View>
