@@ -79,3 +79,8 @@ GoogleService-Info.plist
 
 # Android signing keys
 my-release-key.keystore
+
+# Skills
+.agents/*
+.claude/*
+skills-lock.json

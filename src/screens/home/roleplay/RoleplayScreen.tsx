@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
 	View,
 	Text,
@@ -12,6 +12,8 @@ import {
 	Modal,
 	Pressable,
 	BackHandler,
+	TextInput,
+	ScrollView,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -24,6 +26,92 @@ import { useFeatureGating, FEATURES } from "../../../hooks/useFeatureGating";
 import { eventBus } from "../../../utils/EventBus";
 import { logger } from "../../../utils/UnifiedLogger";
 import { useRealtimeSubscription } from "../../../hooks/useRealtimeSubscription";
+
+type DifficultyFilter = "All" | "Easy" | "Medium" | "Hard";
+type DifficultySortOption = "default" | "easy_first" | "hard_first";
+
+const DIFFICULTY_FILTERS: {
+	id: DifficultyFilter;
+	label: string;
+	dotColor?: string;
+	activeBg: string;
+	activeBorder: string;
+	activeText: string;
+}[] = [
+	{
+		id: "All",
+		label: "All",
+		activeBg: "#4F46E5",
+		activeBorder: "#4F46E5",
+		activeText: "#FFFFFF",
+	},
+	{
+		id: "Easy",
+		label: "Easy",
+		dotColor: "#059669",
+		activeBg: "#ECFDF5",
+		activeBorder: "#059669",
+		activeText: "#059669",
+	},
+	{
+		id: "Medium",
+		label: "Medium",
+		dotColor: "#2563EB",
+		activeBg: "#EFF6FF",
+		activeBorder: "#2563EB",
+		activeText: "#2563EB",
+	},
+	{
+		id: "Hard",
+		label: "Hard",
+		dotColor: "#DC2626",
+		activeBg: "#FEF2F2",
+		activeBorder: "#DC2626",
+		activeText: "#DC2626",
+	},
+];
+
+const DIFFICULTY_SORT_OPTIONS: {
+	id: DifficultySortOption;
+	label: string;
+	shortLabel: string;
+	icon: string;
+}[] = [
+	{
+		id: "default",
+		label: "Default Order",
+		shortLabel: "Sort",
+		icon: "sort-variant",
+	},
+	{
+		id: "easy_first",
+		label: "Easy → Hard",
+		shortLabel: "Easy → Hard",
+		icon: "sort-ascending",
+	},
+	{
+		id: "hard_first",
+		label: "Hard → Easy",
+		shortLabel: "Hard → Easy",
+		icon: "sort-descending",
+	},
+];
+
+const getNormalizedDifficulty = (
+	difficulty?: string,
+): "Easy" | "Medium" | "Hard" => {
+	const lower = (difficulty || "").trim().toLowerCase();
+	if (lower === "easy") return "Easy";
+	if (lower === "hard") return "Hard";
+	return "Medium";
+};
+
+const getDifficultyRank = (difficulty?: string): number => {
+	const normalized = getNormalizedDifficulty(difficulty);
+	if (normalized === "Easy") return 1;
+	if (normalized === "Hard") return 3;
+	return 2;
+};
 
 export default function RoleplayScreen({ navigation }: { navigation: any }) {
 	const { cachedUser } = useAuth();
@@ -62,6 +150,72 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 	const [remainingAttempts, setRemainingAttempts] = useState<
 		Record<string, number>
 	>({});
+	const [searchQuery, setSearchQuery] = useState("");
+	const [difficultyFilter, setDifficultyFilter] =
+		useState<DifficultyFilter>("All");
+	const [sortBy, setSortBy] = useState<DifficultySortOption>("default");
+	const [sortMenuOpen, setSortMenuOpen] = useState(false);
+
+	const activeSortOption =
+		DIFFICULTY_SORT_OPTIONS.find((opt) => opt.id === sortBy) ||
+		DIFFICULTY_SORT_OPTIONS[0];
+
+	const hasActiveFilters =
+		searchQuery.trim().length > 0 ||
+		difficultyFilter !== "All" ||
+		sortBy !== "default";
+
+	const handleResetFilters = useCallback(() => {
+		setSearchQuery("");
+		setDifficultyFilter("All");
+		setSortBy("default");
+	}, []);
+
+	const searchMatchedScenarios = useMemo(() => {
+		const q = searchQuery.trim().toLowerCase();
+		if (!q) return scenarios;
+		return scenarios.filter(
+			(s) =>
+				s.title?.toLowerCase().includes(q) ||
+				s.difficulty?.toLowerCase().includes(q) ||
+				s.role?.toLowerCase().includes(q) ||
+				s.description?.toLowerCase().includes(q) ||
+				s.learnerBrief?.toLowerCase().includes(q),
+		);
+	}, [scenarios, searchQuery]);
+
+	const difficultyCounts = useMemo(() => {
+		const counts: Record<DifficultyFilter, number> = {
+			All: searchMatchedScenarios.length,
+			Easy: 0,
+			Medium: 0,
+			Hard: 0,
+		};
+		for (const s of searchMatchedScenarios) {
+			const diff = getNormalizedDifficulty(s.difficulty);
+			counts[diff] += 1;
+		}
+		return counts;
+	}, [searchMatchedScenarios]);
+
+	const filteredScenarios = useMemo(() => {
+		const filtered =
+			difficultyFilter === "All"
+				? searchMatchedScenarios
+				: searchMatchedScenarios.filter(
+						(s) =>
+							getNormalizedDifficulty(s.difficulty) ===
+							difficultyFilter,
+					);
+
+		if (sortBy === "default") return filtered;
+
+		return [...filtered].sort((a, b) => {
+			const rankA = getDifficultyRank(a.difficulty);
+			const rankB = getDifficultyRank(b.difficulty);
+			return sortBy === "easy_first" ? rankA - rankB : rankB - rankA;
+		});
+	}, [searchMatchedScenarios, difficultyFilter, sortBy]);
 
 	const loadData = useCallback(async () => {
 		if (!userEmail) return;
@@ -226,15 +380,158 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 			{/* Scenarios Count Info */}
 			{!isLoading && scenarios.length > 0 && (
 				<View style={styles.infoBanner}>
-					<MaterialCommunityIcons
-						name="account-voice"
-						size={18}
-						color="#6366F1"
-					/>
-					<Text style={styles.infoBannerText}>
-						{scenarios.length} scenario
-						{scenarios.length !== 1 ? "s" : ""} assigned to you
-					</Text>
+					<View style={styles.infoBannerLeft}>
+						<MaterialCommunityIcons
+							name="account-voice"
+							size={18}
+							color="#6366F1"
+						/>
+						<Text style={styles.infoBannerText}>
+							{searchQuery.trim().length > 0 ||
+							difficultyFilter !== "All"
+								? `Showing ${filteredScenarios.length} of ${scenarios.length} scenario${scenarios.length !== 1 ? "s" : ""}`
+								: `${scenarios.length} scenario${scenarios.length !== 1 ? "s" : ""} assigned to you`}
+						</Text>
+					</View>
+					{hasActiveFilters && (
+						<TouchableOpacity
+							onPress={handleResetFilters}
+							activeOpacity={0.7}
+							hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+							<Text style={styles.resetText}>Reset</Text>
+						</TouchableOpacity>
+					)}
+				</View>
+			)}
+
+			{/* Search, Sort & Difficulty Filter Controls */}
+			{!isLoading && scenarios.length > 0 && (
+				<View style={styles.controlsContainer}>
+					<View style={styles.toolbarRow}>
+						<View style={styles.searchBox}>
+							<MaterialCommunityIcons
+								name="magnify"
+								size={18}
+								color="#94A3B8"
+							/>
+							<TextInput
+								style={styles.searchInput}
+								placeholder="Search scenarios..."
+								placeholderTextColor="#94A3B8"
+								value={searchQuery}
+								onChangeText={setSearchQuery}
+								returnKeyType="search"
+							/>
+							{searchQuery.length > 0 && (
+								<TouchableOpacity
+									onPress={() => setSearchQuery("")}
+									hitSlop={{
+										top: 8,
+										bottom: 8,
+										left: 8,
+										right: 8,
+									}}
+									accessibilityLabel="Clear search">
+									<MaterialCommunityIcons
+										name="close-circle"
+										size={16}
+										color="#CBD5E1"
+									/>
+								</TouchableOpacity>
+							)}
+						</View>
+
+						<TouchableOpacity
+							style={[
+								styles.sortButton,
+								sortBy !== "default" && styles.sortButtonActive,
+							]}
+							onPress={() => setSortMenuOpen(true)}
+							activeOpacity={0.8}
+							accessibilityLabel="Sort by difficulty">
+							<MaterialCommunityIcons
+								name={activeSortOption.icon as any}
+								size={16}
+								color="#4F46E5"
+							/>
+							<Text style={styles.sortButtonText}>
+								{activeSortOption.shortLabel}
+							</Text>
+							<MaterialCommunityIcons
+								name="chevron-down"
+								size={16}
+								color="#4F46E5"
+							/>
+						</TouchableOpacity>
+					</View>
+
+					<ScrollView
+						horizontal
+						showsHorizontalScrollIndicator={false}
+						contentContainerStyle={styles.filterChipsRow}>
+						{DIFFICULTY_FILTERS.map((filter) => {
+							const isSelected = difficultyFilter === filter.id;
+							const count = difficultyCounts[filter.id];
+							return (
+								<TouchableOpacity
+									key={filter.id}
+									style={[
+										styles.filterChip,
+										isSelected && {
+											backgroundColor: filter.activeBg,
+											borderColor: filter.activeBorder,
+										},
+									]}
+									onPress={() =>
+										setDifficultyFilter(filter.id)
+									}
+									activeOpacity={0.75}>
+									{filter.dotColor && (
+										<View
+											style={[
+												styles.filterDot,
+												{
+													backgroundColor:
+														filter.dotColor,
+												},
+											]}
+										/>
+									)}
+									<Text
+										style={[
+											styles.filterChipText,
+											isSelected && {
+												color: filter.activeText,
+												fontWeight: "700",
+											},
+										]}>
+										{filter.label}
+									</Text>
+									<View
+										style={[
+											styles.filterCountBadge,
+											isSelected &&
+												(filter.id === "All"
+													? styles.filterCountBadgeAllActive
+													: {
+															backgroundColor:
+																"rgba(255, 255, 255, 0.7)",
+														}),
+										]}>
+										<Text
+											style={[
+												styles.filterCountText,
+												isSelected && {
+													color: filter.activeText,
+												},
+											]}>
+											{count}
+										</Text>
+									</View>
+								</TouchableOpacity>
+							);
+						})}
+					</ScrollView>
 				</View>
 			)}
 
@@ -246,8 +543,9 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 				</View>
 			) : (
 				<FlatList
-					data={scenarios}
+					data={filteredScenarios}
 					keyExtractor={(item) => item.scenario_id}
+					keyboardShouldPersistTaps="handled"
 					renderItem={({ item }) => (
 						<RoleplayCard
 							scenario={item}
@@ -266,23 +564,110 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 						/>
 					}
 					ListEmptyComponent={
-						<View style={styles.emptyContainer}>
-							<MaterialCommunityIcons
-								name="account-voice-off"
-								size={48}
-								color="#94A3B8"
-							/>
-							<Text style={styles.emptyTitle}>
-								No Roleplays Assigned Yet
-							</Text>
-							<Text style={styles.emptySubtext}>
-								Scenarios assigned by your administrator will
-								appear here.
-							</Text>
-						</View>
+						scenarios.length > 0 &&
+						(searchQuery.trim().length > 0 ||
+							difficultyFilter !== "All") ? (
+							<View style={styles.emptyContainer}>
+								<MaterialCommunityIcons
+									name="filter-off-outline"
+									size={48}
+									color="#94A3B8"
+								/>
+								<Text style={styles.emptyTitle}>
+									No Matching Scenarios
+								</Text>
+								<Text style={styles.emptySubtext}>
+									{searchQuery.trim().length > 0 &&
+									difficultyFilter !== "All"
+										? `No ${difficultyFilter} scenarios match "${searchQuery.trim()}".`
+										: searchQuery.trim().length > 0
+											? `No roleplay scenarios match "${searchQuery.trim()}".`
+											: `No ${difficultyFilter} scenarios assigned.`}
+								</Text>
+								<TouchableOpacity
+									style={styles.clearSearchBtn}
+									onPress={handleResetFilters}
+									activeOpacity={0.8}>
+									<Text style={styles.clearSearchBtnText}>
+										Clear Filters
+									</Text>
+								</TouchableOpacity>
+							</View>
+						) : (
+							<View style={styles.emptyContainer}>
+								<MaterialCommunityIcons
+									name="account-voice-off"
+									size={48}
+									color="#94A3B8"
+								/>
+								<Text style={styles.emptyTitle}>
+									No Roleplays Assigned Yet
+								</Text>
+								<Text style={styles.emptySubtext}>
+									Scenarios assigned by your administrator will
+									appear here.
+								</Text>
+							</View>
+						)
 					}
 				/>
 			)}
+
+			{/* ── Difficulty Sort Menu Modal ── */}
+			<Modal
+				visible={sortMenuOpen}
+				transparent
+				animationType="fade"
+				statusBarTranslucent
+				onRequestClose={() => setSortMenuOpen(false)}>
+				<Pressable
+					style={styles.sortModalOverlay}
+					onPress={() => setSortMenuOpen(false)}>
+					<View style={styles.sortMenu}>
+						<Text style={styles.sortMenuTitle}>
+							Sort by Difficulty
+						</Text>
+						{DIFFICULTY_SORT_OPTIONS.map((opt) => {
+							const isSelected = sortBy === opt.id;
+							return (
+								<TouchableOpacity
+									key={opt.id}
+									style={[
+										styles.sortMenuItem,
+										isSelected && styles.sortMenuItemActive,
+									]}
+									onPress={() => {
+										setSortBy(opt.id);
+										setSortMenuOpen(false);
+									}}
+									activeOpacity={0.75}>
+									<MaterialCommunityIcons
+										name={opt.icon as any}
+										size={17}
+										color={isSelected ? "#4F46E5" : "#64748B"}
+									/>
+									<Text
+										style={[
+											styles.sortMenuItemText,
+											isSelected &&
+												styles.sortMenuItemTextActive,
+										]}>
+										{opt.label}
+									</Text>
+									{isSelected && (
+										<MaterialCommunityIcons
+											name="check"
+											size={17}
+											color="#4F46E5"
+											style={{ marginLeft: "auto" }}
+										/>
+									)}
+								</TouchableOpacity>
+							);
+						})}
+					</View>
+				</Pressable>
+			</Modal>
 
 			{/* ── Best Experience Info Modal (Bottom Sheet Style) ── */}
 			<Modal
@@ -442,21 +827,32 @@ const styles = StyleSheet.create({
 	infoBanner: {
 		flexDirection: "row",
 		alignItems: "center",
+		justifyContent: "space-between",
 		backgroundColor: "#EEF2FF",
 		marginHorizontal: 16,
 		marginTop: 12,
-		marginBottom: 4,
+		marginBottom: 2,
 		paddingHorizontal: 14,
 		paddingVertical: 10,
 		borderRadius: 12,
 		borderWidth: 1,
 		borderColor: "#C7D2FE",
+	},
+	infoBannerLeft: {
+		flexDirection: "row",
+		alignItems: "center",
 		gap: 8,
+		flex: 1,
 	},
 	infoBannerText: {
 		fontSize: 13,
 		fontWeight: "600",
 		color: "#4338CA",
+	},
+	resetText: {
+		fontSize: 12,
+		fontWeight: "700",
+		color: "#4F46E5",
 	},
 
 	// ── Info Modal / Bottom Sheet ───────────────────────────────────────────────
@@ -611,5 +1007,172 @@ const styles = StyleSheet.create({
 		textAlign: "center",
 		marginTop: 6,
 		lineHeight: 18,
+	},
+	clearSearchBtn: {
+		marginTop: 16,
+		backgroundColor: "#EEF2FF",
+		borderRadius: 10,
+		paddingHorizontal: 16,
+		paddingVertical: 9,
+		borderWidth: 1,
+		borderColor: "#C7D2FE",
+	},
+	clearSearchBtnText: {
+		fontSize: 13,
+		fontWeight: "600",
+		color: "#4F46E5",
+	},
+
+	// ── Toolbar: Search + Difficulty Sort + Filter Chips ─────────────────────────
+	controlsContainer: {
+		paddingTop: 10,
+		paddingBottom: 4,
+		gap: 10,
+	},
+	toolbarRow: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 8,
+		marginHorizontal: 16,
+	},
+	searchBox: {
+		flex: 1,
+		height: 44,
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 8,
+		backgroundColor: "#FFFFFF",
+		borderRadius: 12,
+		paddingHorizontal: 12,
+		borderWidth: 1,
+		borderColor: "#E2E8F0",
+		shadowColor: "#0F172A",
+		shadowOffset: { width: 0, height: 1 },
+		shadowOpacity: 0.04,
+		shadowRadius: 3,
+	},
+	searchInput: {
+		flex: 1,
+		fontSize: 14,
+		color: "#1E293B",
+		fontWeight: "500",
+		padding: 0,
+	},
+	sortButton: {
+		height: 44,
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 5,
+		backgroundColor: "#FFFFFF",
+		borderRadius: 12,
+		paddingHorizontal: 12,
+		borderWidth: 1,
+		borderColor: "#E2E8F0",
+		shadowColor: "#0F172A",
+		shadowOffset: { width: 0, height: 1 },
+		shadowOpacity: 0.04,
+		shadowRadius: 3,
+	},
+	sortButtonActive: {
+		backgroundColor: "#EEF2FF",
+		borderColor: "#C7D2FE",
+	},
+	sortButtonText: {
+		fontSize: 13,
+		fontWeight: "600",
+		color: "#4F46E5",
+	},
+	filterChipsRow: {
+		paddingHorizontal: 16,
+		gap: 8,
+		alignItems: "center",
+	},
+	filterChip: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 6,
+		backgroundColor: "#FFFFFF",
+		borderRadius: 20,
+		paddingHorizontal: 12,
+		paddingVertical: 7,
+		borderWidth: 1,
+		borderColor: "#E2E8F0",
+	},
+	filterDot: {
+		width: 7,
+		height: 7,
+		borderRadius: 4,
+	},
+	filterChipText: {
+		fontSize: 12.5,
+		fontWeight: "600",
+		color: "#475569",
+	},
+	filterCountBadge: {
+		backgroundColor: "#F1F5F9",
+		borderRadius: 10,
+		paddingHorizontal: 6,
+		paddingVertical: 1,
+		minWidth: 20,
+		alignItems: "center",
+	},
+	filterCountBadgeAllActive: {
+		backgroundColor: "rgba(255, 255, 255, 0.22)",
+	},
+	filterCountText: {
+		fontSize: 11,
+		fontWeight: "700",
+		color: "#64748B",
+	},
+
+	// ── Sort Dropdown Menu ───────────────────────────────────────────────────────
+	sortModalOverlay: {
+		flex: 1,
+		backgroundColor: "rgba(15, 23, 42, 0.25)",
+		justifyContent: "flex-start",
+		alignItems: "flex-end",
+		paddingTop: 170,
+		paddingRight: 16,
+	},
+	sortMenu: {
+		backgroundColor: "#FFFFFF",
+		borderRadius: 16,
+		paddingVertical: 10,
+		paddingHorizontal: 6,
+		minWidth: 225,
+		shadowColor: "#0F172A",
+		shadowOpacity: 0.15,
+		shadowRadius: 16,
+		shadowOffset: { width: 0, height: 8 },
+		elevation: 8,
+	},
+	sortMenuTitle: {
+		fontSize: 11,
+		fontWeight: "800",
+		color: "#94A3B8",
+		textTransform: "uppercase",
+		letterSpacing: 0.4,
+		paddingHorizontal: 12,
+		paddingVertical: 6,
+	},
+	sortMenuItem: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 10,
+		paddingHorizontal: 12,
+		paddingVertical: 11,
+		borderRadius: 10,
+	},
+	sortMenuItemActive: {
+		backgroundColor: "#EEF2FF",
+	},
+	sortMenuItemText: {
+		fontSize: 14,
+		fontWeight: "600",
+		color: "#475569",
+	},
+	sortMenuItemTextActive: {
+		color: "#4F46E5",
+		fontWeight: "700",
 	},
 });

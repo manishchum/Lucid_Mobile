@@ -109,12 +109,12 @@ export default function RoleplayConfigScreen({
           <Text style={styles.scenarioTitle}>{scenario?.title}</Text>
 
           {/* Pre-defined Difficulty Badge */}
-          <View style={styles.diffRow}>
+          {/* <View style={styles.diffRow}>
             <View style={[styles.diffBadge, { backgroundColor: diffStyle.bg, borderColor: diffStyle.border }]}>
               <MaterialCommunityIcons name="chart-bar" size={13} color={diffStyle.text} />
               <Text style={[styles.diffBadgeText, { color: diffStyle.text }]}>{difficulty}</Text>
             </View>
-          </View>
+          </View> */}
 
           {/* Role Badges */}
           <View style={styles.rolesContainer}>

@@ -13,8 +13,10 @@ import {
   ToastAndroid,
   Platform,
   Modal,
+  PanResponder,
+  Dimensions,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useIsFocused, StackActions } from "@react-navigation/native";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -50,26 +52,34 @@ import { maskUrl } from "../../../utils/sanitizer";
 const EXPO_API_URL =
   process.env.EXPO_PUBLIC_API_URL || "https://api.workfloww.ai";
 
-// ── Dynamic 4-Bar Audio Waveform Visualizer ─────────────────────────────────
+// ── Dynamic 5-Bar Audio Waveform Visualizer ─────────────────────────────────
 const AnimatedWaveBars = ({
   color = "#FFFFFF",
   isAnimating = false,
+  size = "md",
+  noMargin = false,
 }: {
   color?: string;
   isAnimating?: boolean;
+  size?: "sm" | "md" | "lg";
+  noMargin?: boolean;
 }) => {
-  const bar1 = useRef(new Animated.Value(4)).current;
-  const bar2 = useRef(new Animated.Value(6)).current;
-  const bar3 = useRef(new Animated.Value(4)).current;
-  const bar4 = useRef(new Animated.Value(5)).current;
+  const scale = size === "sm" ? 0.72 : size === "lg" ? 1.35 : 1;
+  const baseH = Math.round(4 * scale);
+  const bar1 = useRef(new Animated.Value(baseH)).current;
+  const bar2 = useRef(new Animated.Value(Math.round(6 * scale))).current;
+  const bar3 = useRef(new Animated.Value(Math.round(8 * scale))).current;
+  const bar4 = useRef(new Animated.Value(Math.round(6 * scale))).current;
+  const bar5 = useRef(new Animated.Value(baseH)).current;
 
   useEffect(() => {
     if (!isAnimating) {
       Animated.parallel([
-        Animated.timing(bar1, { toValue: 4, duration: 180, useNativeDriver: false }),
-        Animated.timing(bar2, { toValue: 6, duration: 180, useNativeDriver: false }),
-        Animated.timing(bar3, { toValue: 4, duration: 180, useNativeDriver: false }),
-        Animated.timing(bar4, { toValue: 5, duration: 180, useNativeDriver: false }),
+        Animated.timing(bar1, { toValue: baseH, duration: 180, useNativeDriver: false }),
+        Animated.timing(bar2, { toValue: Math.round(6 * scale), duration: 180, useNativeDriver: false }),
+        Animated.timing(bar3, { toValue: Math.round(7 * scale), duration: 180, useNativeDriver: false }),
+        Animated.timing(bar4, { toValue: Math.round(6 * scale), duration: 180, useNativeDriver: false }),
+        Animated.timing(bar5, { toValue: baseH, duration: 180, useNativeDriver: false }),
       ]).start();
       return;
     }
@@ -77,36 +87,49 @@ const AnimatedWaveBars = ({
     const createAnim = (val: Animated.Value, min: number, max: number, duration: number) => {
       return Animated.loop(
         Animated.sequence([
-          Animated.timing(val, { toValue: max, duration, useNativeDriver: false }),
-          Animated.timing(val, { toValue: min, duration, useNativeDriver: false }),
+          Animated.timing(val, { toValue: max * scale, duration, useNativeDriver: false }),
+          Animated.timing(val, { toValue: min * scale, duration, useNativeDriver: false }),
         ])
       );
     };
 
-    const a1 = createAnim(bar1, 4, 16, 260);
-    const a2 = createAnim(bar2, 6, 20, 340);
-    const a3 = createAnim(bar3, 4, 18, 300);
-    const a4 = createAnim(bar4, 5, 15, 380);
+    const a1 = createAnim(bar1, 4, 14, 250);
+    const a2 = createAnim(bar2, 6, 20, 320);
+    const a3 = createAnim(bar3, 7, 24, 280);
+    const a4 = createAnim(bar4, 6, 19, 340);
+    const a5 = createAnim(bar5, 4, 15, 290);
 
     a1.start();
     a2.start();
     a3.start();
     a4.start();
+    a5.start();
 
     return () => {
       a1.stop();
       a2.stop();
       a3.stop();
       a4.stop();
+      a5.stop();
     };
-  }, [isAnimating]);
+  }, [isAnimating, scale, baseH]);
+
+  const barWidth = size === "sm" ? 2.5 : size === "lg" ? 4 : 3;
+  const containerHeight = Math.round(24 * scale);
 
   return (
-    <View style={waveStyles.container}>
-      <Animated.View style={[waveStyles.bar, { height: bar1, backgroundColor: color }]} />
-      <Animated.View style={[waveStyles.bar, { height: bar2, backgroundColor: color }]} />
-      <Animated.View style={[waveStyles.bar, { height: bar3, backgroundColor: color }]} />
-      <Animated.View style={[waveStyles.bar, { height: bar4, backgroundColor: color }]} />
+    <View
+      style={[
+        waveStyles.container,
+        { height: containerHeight },
+        noMargin && { marginRight: 0 },
+      ]}
+    >
+      <Animated.View style={[waveStyles.bar, { width: barWidth, height: bar1, backgroundColor: color }]} />
+      <Animated.View style={[waveStyles.bar, { width: barWidth, height: bar2, backgroundColor: color }]} />
+      <Animated.View style={[waveStyles.bar, { width: barWidth, height: bar3, backgroundColor: color }]} />
+      <Animated.View style={[waveStyles.bar, { width: barWidth, height: bar4, backgroundColor: color }]} />
+      <Animated.View style={[waveStyles.bar, { width: barWidth, height: bar5, backgroundColor: color }]} />
     </View>
   );
 };
@@ -116,11 +139,13 @@ const AvatarRippleRings = ({
   isSpeaking,
   isListening,
   color,
+  ringSize = 112,
   children,
 }: {
   isSpeaking: boolean;
   isListening: boolean;
   color: string;
+  ringSize?: number;
   children: React.ReactNode;
 }) => {
   const pulse1 = useRef(new Animated.Value(0)).current;
@@ -135,7 +160,7 @@ const AvatarRippleRings = ({
       return;
     }
 
-    const duration = isSpeaking ? 1200 : 1800;
+    const duration = isSpeaking ? 1150 : 1850;
 
     const createPulseLoop = (val: Animated.Value, delay: number) => {
       return Animated.loop(
@@ -181,9 +206,15 @@ const AvatarRippleRings = ({
     ],
     opacity: anim.interpolate({
       inputRange: [0, 0.4, 1],
-      outputRange: [0.65, 0.35, 0],
+      outputRange: [isSpeaking ? 0.72 : 0.42, isSpeaking ? 0.38 : 0.2, 0],
     }),
   });
+
+  const ringDimensions = {
+    width: ringSize,
+    height: ringSize,
+    borderRadius: ringSize / 2,
+  };
 
   return (
     <View style={rippleStyles.wrapper}>
@@ -191,24 +222,27 @@ const AvatarRippleRings = ({
       <Animated.View
         style={[
           rippleStyles.ring,
+          ringDimensions,
           { borderColor: color, backgroundColor: color },
-          ringStyle(pulse3, 1.45),
+          ringStyle(pulse3, 1.5),
         ]}
       />
       {/* Mid Pulse Ring 2 */}
       <Animated.View
         style={[
           rippleStyles.ring,
+          ringDimensions,
           { borderColor: color, backgroundColor: color },
-          ringStyle(pulse2, 1.3),
+          ringStyle(pulse2, 1.33),
         ]}
       />
       {/* Inner Pulse Ring 1 */}
       <Animated.View
         style={[
           rippleStyles.ring,
+          ringDimensions,
           { borderColor: color, backgroundColor: color },
-          ringStyle(pulse1, 1.15),
+          ringStyle(pulse1, 1.16),
         ]}
       />
       {children}
@@ -222,7 +256,7 @@ const waveStyles = StyleSheet.create({
     alignItems: "center",
     gap: 3,
     marginRight: 7,
-    height: 20,
+    height: 24,
   },
   bar: {
     width: 3,
@@ -234,13 +268,10 @@ const rippleStyles = StyleSheet.create({
   wrapper: {
     justifyContent: "center",
     alignItems: "center",
-    marginBottom: 10,
+    marginBottom: 14,
   },
   ring: {
     position: "absolute",
-    width: 96,
-    height: 96,
-    borderRadius: 48,
     borderWidth: 1.5,
   },
 });
@@ -256,6 +287,12 @@ export default function RoleplaySessionScreen({
   const config = route.params?.config;
   const { cachedUser } = useAuth();
   const employeeId = cachedUser?.userId || "user";
+  const insets = useSafeAreaInsets();
+  const userAvatarLetter =
+    (cachedUser?.name || cachedUser?.email || "You")
+      .trim()
+      .charAt(0)
+      .toUpperCase() || "Y";
 
   const { hasFeature, addonsKnown } = useFeatureGating();
   useEffect(() => {
@@ -298,6 +335,100 @@ export default function RoleplaySessionScreen({
   const soundRef = useRef<AudioPlayer | null>(null);
   const botAudioChunksRef = useRef<string[]>([]);
   const userSpeakingTimerRef = useRef<any>(null);
+
+  // ── WhatsApp-style PiP Draggable + Tap-to-Swap State ───────────────────────
+  // Default: User camera/avatar on big screen, AI in top-right PiP
+  const [isUserMain, setIsUserMain] = useState(true);
+  const PIP_WIDTH = 112;
+  const PIP_HEIGHT = 156;
+  const { width: winWidth, height: winHeight } = Dimensions.get("window");
+  const pipLeftBound = 16;
+  const pipRightBound = Math.max(pipLeftBound, winWidth - PIP_WIDTH - 16);
+  const pipTopBound = Math.max(insets.top, 12) + 64;
+  const pipBottomBound = Math.max(
+    pipTopBound,
+    winHeight - Math.max(insets.bottom, 12) - 110 - PIP_HEIGHT
+  );
+
+  const pipBoundsRef = useRef({
+    left: pipLeftBound,
+    right: pipRightBound,
+    top: pipTopBound,
+    bottom: pipBottomBound,
+  });
+  pipBoundsRef.current = {
+    left: pipLeftBound,
+    right: pipRightBound,
+    top: pipTopBound,
+    bottom: pipBottomBound,
+  };
+
+  const pipPosRef = useRef({ x: pipRightBound, y: pipTopBound });
+  const pipDragStartRef = useRef({ x: pipRightBound, y: pipTopBound });
+  const pipPan = useRef(
+    new Animated.ValueXY({ x: pipRightBound, y: pipTopBound })
+  ).current;
+
+  const isTranscriptOpenRef = useRef(isTranscriptModalVisible);
+  isTranscriptOpenRef.current = isTranscriptModalVisible;
+  const expandAnim = useRef(new Animated.Value(1)).current;
+
+  const handleExpandFromTranscript = useCallback(() => {
+    setIsTranscriptModalVisible(false);
+    expandAnim.setValue(0.92);
+    Animated.spring(expandAnim, {
+      toValue: 1,
+      useNativeDriver: true,
+      tension: 70,
+      friction: 8,
+    }).start();
+  }, [expandAnim]);
+
+  const pipPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        pipDragStartRef.current = { ...pipPosRef.current };
+      },
+      onPanResponderMove: (_, gestureState) => {
+        const bounds = pipBoundsRef.current;
+        const nextX = Math.min(
+          bounds.right,
+          Math.max(bounds.left, pipDragStartRef.current.x + gestureState.dx)
+        );
+        const nextY = Math.min(
+          bounds.bottom,
+          Math.max(bounds.top, pipDragStartRef.current.y + gestureState.dy)
+        );
+        pipPosRef.current = { x: nextX, y: nextY };
+        pipPan.setValue({ x: nextX, y: nextY });
+      },
+      onPanResponderRelease: (_, gestureState) => {
+        if (Math.abs(gestureState.dx) < 6 && Math.abs(gestureState.dy) < 6) {
+          if (isTranscriptOpenRef.current) {
+            handleExpandFromTranscript();
+          } else {
+            setIsUserMain((prev) => !prev);
+          }
+          return;
+        }
+        const bounds = pipBoundsRef.current;
+        const { x, y } = pipPosRef.current;
+        const targetX =
+          x - bounds.left < bounds.right - x ? bounds.left : bounds.right;
+        const targetY =
+          y - bounds.top < bounds.bottom - y ? bounds.top : bounds.bottom;
+        pipPosRef.current = { x: targetX, y: targetY };
+        Animated.spring(pipPan, {
+          toValue: { x: targetX, y: targetY },
+          useNativeDriver: false,
+          tension: 65,
+          friction: 9,
+        }).start();
+      },
+    })
+  ).current;
 
   // Synchronize state to refs for high-frequency stream callbacks
   const isSessionActiveRef = useRef(false);
@@ -1063,216 +1194,705 @@ export default function RoleplaySessionScreen({
   };
 
   const agentConfig = getAgentCardConfig();
+  const isUserActiveSpeaking = isUserSpeaking && isMicOn;
 
-  return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#0B0F19" />
-
-      {/* ── Top Header ─────────────────────────────────────────────────────────── */}
-      <View style={styles.header}>
-        <View style={styles.headerTitleContainer}>
-          <View
-            style={[
-              styles.statusDot,
-              {
-                backgroundColor: isBotSpeaking
-                  ? "#8B5CF6"
-                  : isUserSpeaking
-                  ? "#10B981"
-                  : isConnecting
-                  ? "#3B82F6"
-                  : "#64748B",
-              },
-            ]}
-          />
-          <Text style={styles.headerTitle}>
-            {scenario?.title || "Roleplay Practice"}
-          </Text>
-        </View>
-      </View>
-
-      {/* ── Main Two-Card Video Call Area (Image 4) ───────────────────────────── */}
-      <View style={styles.mainArea}>
-        {/* Top Card: AI / Bot side with Dynamic Adaptive Atmosphere */}
+  const renderAIView = (isPiP: boolean) => {
+    if (isPiP) {
+      return (
         <LinearGradient
           colors={agentConfig.gradient}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
-          style={[styles.botCard, { borderColor: agentConfig.borderColor }]}
+          style={styles.pipInnerFill}
         >
-          {/* Floating Call Duration Badge in Top Right Corner */}
-          <View style={styles.botCardTimerBadge}>
-            <MaterialCommunityIcons name="timer-outline" size={13} color="#E0E7FF" />
-            <Text style={styles.botCardTimerText}>{formatTimer(elapsedSeconds)}</Text>
-          </View>
-
-          {/* Floating Live AI Persona / State Badge in Top Left Corner */}
-          <View style={styles.botCardRoleBadge}>
-            <MaterialCommunityIcons
-              name={agentConfig.statusBadgeIcon}
-              size={13}
-              color={agentConfig.accentColor}
-            />
-            <Text style={[styles.botCardRoleBadgeText, { color: agentConfig.accentColor }]}>
-              {agentConfig.statusBadgeText}
-            </Text>
-          </View>
-
-          {/* Central AI Avatar with Multi-Layer Ripple Rings */}
-          <View style={styles.botContent}>
+          <View style={styles.pipAvatarCenter}>
             <AvatarRippleRings
               isSpeaking={isBotSpeaking}
-              isListening={isUserSpeaking}
+              isListening={isUserActiveSpeaking}
               color={agentConfig.rippleColor}
+              ringSize={52}
             >
               <View
                 style={[
-                  styles.avatarContainer,
+                  styles.pipAvatarRing,
                   { borderColor: agentConfig.accentColor },
                 ]}
               >
-                <View style={styles.avatarInner}>
-                  <Text style={[styles.avatarLetter, { color: agentConfig.avatarLetterColor }]}>
+                <View style={styles.pipAvatarInner}>
+                  <Text
+                    style={[
+                      styles.pipAvatarLetter,
+                      { color: agentConfig.avatarLetterColor },
+                    ]}
+                  >
                     {avatarLetter}
                   </Text>
                 </View>
               </View>
             </AvatarRippleRings>
 
-            <Text style={styles.botRoleName} numberOfLines={2}>
-              {scenario?.role || "AI Evaluator"}
-            </Text>
+            {isBotSpeaking && (
+              <View style={styles.pipWaveRow}>
+                <AnimatedWaveBars color="#FFFFFF" isAnimating size="sm" noMargin />
+              </View>
+            )}
+          </View>
 
-            {/* Elevated Dynamic Status Pill */}
+          <View style={styles.pipNameBadge}>
             <View
               style={[
-                styles.speakingStatusPill,
-                {
-                  backgroundColor: agentConfig.pillBg,
-                  borderColor: agentConfig.pillBorder,
-                },
+                styles.pipStatusDot,
+                { backgroundColor: agentConfig.accentColor },
               ]}
-            >
-              {agentConfig.isSpeaking ? (
-                <>
-                  <AnimatedWaveBars
-                    color="#FFFFFF"
-                    isAnimating={agentConfig.isAudioDetected}
-                  />
-                  <Text style={[styles.speakingStatusText, { color: agentConfig.pillText }]}>
-                    {agentConfig.statusLabel}
-                  </Text>
-                </>
-              ) : agentConfig.isListening ? (
-                <>
-                  <AnimatedWaveBars
-                    color={agentConfig.accentColor}
-                    isAnimating={agentConfig.isAudioDetected}
-                  />
-                  <Text style={[styles.speakingStatusText, { color: agentConfig.pillText }]}>
-                    {agentConfig.statusLabel}
-                  </Text>
-                </>
-              ) : isConnecting ? (
-                <>
-                  <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={[styles.speakingStatusText, { color: agentConfig.pillText }]}>
-                    {agentConfig.statusLabel}
-                  </Text>
-                </>
-              ) : (
-                <>
-                  <View style={[styles.standbyDot, { backgroundColor: agentConfig.accentColor }]} />
-                  <Text style={[styles.speakingStatusText, { color: agentConfig.pillText }]}>
-                    {agentConfig.statusLabel}
-                  </Text>
-                </>
-              )}
-            </View>
-
-            <Text style={styles.botMetaText}>
-              {scenario?.difficulty || "Medium"} Difficulty • {scenario?.tone || "Professional"} Tone
+            />
+            <Text style={styles.pipNameText} numberOfLines={1}>
+              {scenario?.role || "AI"}
             </Text>
           </View>
         </LinearGradient>
+      );
+    }
 
-        {/* Bottom Card: User Camera preview side */}
-        <View style={styles.userCard}>
-          {isCameraOn && isSessionActive && isFocused ? (
+    return (
+      <LinearGradient
+        colors={agentConfig.gradient}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.fullScreenCanvas}
+      >
+        <View style={styles.fullScreenCenterContent}>
+          <AvatarRippleRings
+            isSpeaking={isBotSpeaking}
+            isListening={isUserActiveSpeaking}
+            color={agentConfig.rippleColor}
+            ringSize={124}
+          >
+            <View
+              style={[
+                styles.avatarContainer,
+                { borderColor: agentConfig.accentColor },
+              ]}
+            >
+              <View style={styles.avatarInner}>
+                <Text
+                  style={[
+                    styles.avatarLetter,
+                    { color: agentConfig.avatarLetterColor },
+                  ]}
+                >
+                  {avatarLetter}
+                </Text>
+              </View>
+            </View>
+          </AvatarRippleRings>
+
+          <Text style={styles.botRoleName} numberOfLines={2}>
+            {scenario?.role || "AI Evaluator"}
+          </Text>
+
+          {/* Voice Waveform + Status Pill */}
+          <View
+            style={[
+              styles.speakingStatusPill,
+              {
+                backgroundColor: agentConfig.pillBg,
+                borderColor: agentConfig.pillBorder,
+              },
+            ]}
+          >
+            {agentConfig.isSpeaking ? (
+              <>
+                <AnimatedWaveBars
+                  color="#FFFFFF"
+                  isAnimating={agentConfig.isAudioDetected}
+                  size="md"
+                />
+                <Text
+                  style={[
+                    styles.speakingStatusText,
+                    { color: agentConfig.pillText },
+                  ]}
+                >
+                  {agentConfig.statusLabel}
+                </Text>
+              </>
+            ) : agentConfig.isListening ? (
+              <>
+                <AnimatedWaveBars
+                  color={agentConfig.accentColor}
+                  isAnimating={agentConfig.isAudioDetected}
+                  size="md"
+                />
+                <Text
+                  style={[
+                    styles.speakingStatusText,
+                    { color: agentConfig.pillText },
+                  ]}
+                >
+                  {agentConfig.statusLabel}
+                </Text>
+              </>
+            ) : isConnecting ? (
+              <>
+                <ActivityIndicator
+                  size="small"
+                  color="#FFFFFF"
+                  style={{ marginRight: 6 }}
+                />
+                <Text
+                  style={[
+                    styles.speakingStatusText,
+                    { color: agentConfig.pillText },
+                  ]}
+                >
+                  {agentConfig.statusLabel}
+                </Text>
+              </>
+            ) : (
+              <>
+                <View
+                  style={[
+                    styles.standbyDot,
+                    { backgroundColor: agentConfig.accentColor },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.speakingStatusText,
+                    { color: agentConfig.pillText },
+                  ]}
+                >
+                  {agentConfig.statusLabel}
+                </Text>
+              </>
+            )}
+          </View>
+
+          <Text style={styles.botMetaText}>
+            {scenario?.difficulty || "Medium"} Difficulty •{" "}
+            {scenario?.tone || "Professional"} Tone
+          </Text>
+        </View>
+      </LinearGradient>
+    );
+  };
+
+  const renderUserView = (isPiP: boolean) => {
+    const showLiveCamera = isCameraOn && isSessionActive && isFocused;
+    const userGradient = isUserActiveSpeaking
+      ? (["#064E3B", "#047857", "#0F172A"] as const)
+      : (["#0F172A", "#1E293B", "#0B0F19"] as const);
+    const userAccent = isUserActiveSpeaking ? "#6EE7B7" : "#94A3B8";
+    const userRipple = isUserActiveSpeaking
+      ? "rgba(52, 211, 153, 0.4)"
+      : "rgba(148, 163, 184, 0.14)";
+
+    if (isPiP) {
+      return (
+        <View style={styles.pipInnerFill}>
+          {showLiveCamera ? (
             <CameraView style={StyleSheet.absoluteFill} facing="front" />
           ) : (
-            <View style={styles.cameraOffContainer}>
-              <MaterialCommunityIcons name="camera-off" size={38} color="#64748B" />
-              <Text style={styles.cameraOffText}>Camera is off</Text>
-            </View>
+            <LinearGradient
+              colors={userGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.pipInnerFill}
+            >
+              <View style={styles.pipAvatarCenter}>
+                <AvatarRippleRings
+                  isSpeaking={isUserActiveSpeaking}
+                  isListening={false}
+                  color={userRipple}
+                  ringSize={52}
+                >
+                  <View
+                    style={[
+                      styles.pipAvatarRing,
+                      { borderColor: userAccent },
+                    ]}
+                  >
+                    <View style={styles.pipAvatarInner}>
+                      <Text
+                        style={[
+                          styles.pipAvatarLetter,
+                          {
+                            color: isUserActiveSpeaking
+                              ? "#059669"
+                              : "#334155",
+                          },
+                        ]}
+                      >
+                        {userAvatarLetter}
+                      </Text>
+                    </View>
+                  </View>
+                </AvatarRippleRings>
+
+                {isUserActiveSpeaking && (
+                  <View style={styles.pipWaveRow}>
+                    <AnimatedWaveBars
+                      color="#6EE7B7"
+                      isAnimating
+                      size="sm"
+                      noMargin
+                    />
+                  </View>
+                )}
+              </View>
+            </LinearGradient>
           )}
 
-          {/* User badge in corner */}
-          <View style={styles.userBadge}>
-            <View style={styles.userBadgeDot} />
-            <Text style={styles.userBadgeText}>You</Text>
+          {/* Top-right muted / voice indicator in PiP */}
+          {!isMicOn ? (
+            <View style={styles.pipMutedBadge}>
+              <MaterialCommunityIcons
+                name="microphone-off"
+                size={12}
+                color="#FFFFFF"
+              />
+            </View>
+          ) : (
+            showLiveCamera &&
+            isUserActiveSpeaking && (
+              <View style={styles.pipLiveWaveBadge}>
+                <AnimatedWaveBars
+                  color="#6EE7B7"
+                  isAnimating
+                  size="sm"
+                  noMargin
+                />
+              </View>
+            )
+          )}
+
+          <View style={styles.pipNameBadge}>
+            <View
+              style={[
+                styles.pipStatusDot,
+                {
+                  backgroundColor: isUserActiveSpeaking
+                    ? "#10B981"
+                    : !isMicOn
+                    ? "#EF4444"
+                    : "#94A3B8",
+                },
+              ]}
+            />
+            <Text style={styles.pipNameText}>You</Text>
           </View>
         </View>
-      </View>
+      );
+    }
 
-      {/* ── Bottom Controls Bar (Image 1 style) ─────────────────────────────────── */}
-      <View style={styles.bottomControlsBar}>
-        {/* Transcript Button (before mic) */}
-        <TouchableOpacity
-          onPress={() => setIsTranscriptModalVisible(true)}
-          style={styles.controlBtn}
-          activeOpacity={0.8}
+    // Full-screen User View (default big screen or when swapped)
+    if (showLiveCamera) {
+      return (
+        <View style={styles.fullScreenCanvas}>
+          <CameraView style={StyleSheet.absoluteFill} facing="front" />
+        </View>
+      );
+    }
+
+    // Full-screen User View when Camera is Off
+    return (
+      <LinearGradient
+        colors={userGradient}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.fullScreenCanvas}
+      >
+        <View style={styles.fullScreenCenterContent}>
+          <AvatarRippleRings
+            isSpeaking={isUserActiveSpeaking}
+            isListening={false}
+            color={userRipple}
+            ringSize={124}
+          >
+            <View
+              style={[styles.avatarContainer, { borderColor: userAccent }]}
+            >
+              <View style={styles.avatarInner}>
+                <Text
+                  style={[
+                    styles.avatarLetter,
+                    { color: isUserActiveSpeaking ? "#059669" : "#334155" },
+                  ]}
+                >
+                  {userAvatarLetter}
+                </Text>
+              </View>
+            </View>
+          </AvatarRippleRings>
+
+          <Text style={styles.botRoleName}>
+            {cachedUser?.name || "You"}
+          </Text>
+
+          <View
+            style={[
+              styles.speakingStatusPill,
+              {
+                backgroundColor: isUserActiveSpeaking
+                  ? "rgba(6, 40, 30, 0.72)"
+                  : "rgba(15, 23, 42, 0.72)",
+                borderColor: isUserActiveSpeaking
+                  ? "rgba(110, 231, 183, 0.45)"
+                  : "rgba(255, 255, 255, 0.16)",
+              },
+            ]}
+          >
+            {isUserActiveSpeaking ? (
+              <>
+                <AnimatedWaveBars color="#6EE7B7" isAnimating size="md" />
+                <Text style={[styles.speakingStatusText, { color: "#D1FAE5" }]}>
+                  Speaking...
+                </Text>
+              </>
+            ) : !isMicOn ? (
+              <>
+                <MaterialCommunityIcons
+                  name="microphone-off"
+                  size={15}
+                  color="#FCA5A5"
+                  style={{ marginRight: 6 }}
+                />
+                <Text style={[styles.speakingStatusText, { color: "#FECACA" }]}>
+                  Mic Muted • Camera Off
+                </Text>
+              </>
+            ) : (
+              <>
+                <MaterialCommunityIcons
+                  name="camera-off"
+                  size={15}
+                  color="#94A3B8"
+                  style={{ marginRight: 6 }}
+                />
+                <Text style={[styles.speakingStatusText, { color: "#CBD5E1" }]}>
+                  Camera is off
+                </Text>
+              </>
+            )}
+          </View>
+        </View>
+      </LinearGradient>
+    );
+  };
+
+  const speakingPillConfig = isBotSpeaking
+    ? {
+        label: "AI Speaking",
+        color: "#C4B5FD",
+        isAnimating: true,
+      }
+    : isUserActiveSpeaking
+    ? {
+        label: "Speaking",
+        color: "#6EE7B7",
+        isAnimating: true,
+      }
+    : !isMicOn
+    ? {
+        label: "Mic Muted",
+        color: "#FCA5A5",
+        isAnimating: false,
+      }
+    : isConnecting
+    ? {
+        label: "Connecting...",
+        color: "#93C5FD",
+        isAnimating: false,
+      }
+    : {
+        label: "Listening",
+        color: "#CBD5E1",
+        isAnimating: false,
+      };
+
+  return (
+    <View style={styles.container}>
+      <StatusBar
+        barStyle="light-content"
+        translucent
+        backgroundColor="transparent"
+      />
+
+      {isTranscriptModalVisible ? (
+        /* ── Full-Screen Live Transcript View ─────────────────────────────── */
+        <View
+          style={[
+            styles.fullTranscriptContainer,
+            { paddingTop: Math.max(insets.top, 12) + 6 },
+          ]}
         >
+          <View style={styles.fullTranscriptHeader}>
+            <TouchableOpacity
+              onPress={handleExpandFromTranscript}
+              style={styles.topCircleBtn}
+              activeOpacity={0.75}
+              accessibilityLabel="Back to video call"
+            >
+              <MaterialCommunityIcons
+                name="chevron-left"
+                size={24}
+                color="#FFFFFF"
+              />
+            </TouchableOpacity>
+
+            <View style={styles.fullTranscriptHeaderCenter}>
+              <Text style={styles.fullTranscriptTitle}>Live Transcript</Text>
+              <View style={styles.topTimerRow}>
+                <View style={styles.redLiveDot} />
+                <Text style={styles.topTimerText}>
+                  {formatTimer(elapsedSeconds)}
+                </Text>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              onPress={handleExpandFromTranscript}
+              style={styles.topCircleBtn}
+              activeOpacity={0.75}
+              accessibilityLabel="Expand roleplay video"
+            >
+              <MaterialCommunityIcons
+                name="arrow-expand-all"
+                size={19}
+                color="#FFFFFF"
+              />
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView
+            style={styles.fullTranscriptScroll}
+            contentContainerStyle={{
+              paddingHorizontal: 16,
+              paddingTop: 12,
+              paddingBottom: Math.max(insets.bottom, 16) + 28,
+            }}
+            showsVerticalScrollIndicator={false}
+          >
+            {transcript.length === 0 ? (
+              <View style={styles.fullTranscriptEmpty}>
+                <MaterialCommunityIcons
+                  name="message-text-outline"
+                  size={40}
+                  color="#475569"
+                />
+                <Text style={styles.fullTranscriptEmptyText}>
+                  No conversation yet. Start speaking to see live captions.
+                </Text>
+              </View>
+            ) : (
+              transcript.map((msg, idx) => {
+                const isUser = msg.role === "user";
+                return (
+                  <View
+                    key={idx}
+                    style={[
+                      styles.transcriptBubble,
+                      isUser
+                        ? styles.fullTranscriptUserBubble
+                        : styles.fullTranscriptBotBubble,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.transcriptBubbleRole,
+                        { color: isUser ? "#C7D2FE" : "#94A3B8" },
+                      ]}
+                    >
+                      {isUser ? "You" : scenario?.role || "AI Evaluator"}
+                    </Text>
+                    <Text style={styles.fullTranscriptBubbleText}>
+                      {msg.text}
+                    </Text>
+                  </View>
+                );
+              })
+            )}
+          </ScrollView>
+        </View>
+      ) : (
+        /* ── Full-Screen Video Call Canvas ─────────────────────────────────── */
+        <Animated.View
+          style={[
+            styles.fullScreenWrapper,
+            { transform: [{ scale: expandAnim }] },
+          ]}
+        >
+          {isUserMain ? renderUserView(false) : renderAIView(false)}
+
+          {/* ── Minimalist Top Overlay Header (Left: Red Dot Timer, Center: Title, Right: Transcript) ── */}
+          <View
+            style={[
+              styles.topOverlayHeader,
+              { paddingTop: Math.max(insets.top, 10) + 6 },
+            ]}
+            pointerEvents="box-none"
+          >
+            <View style={styles.topMinimalRow}>
+              {/* Left: Red Dot + Timer */}
+              <View style={styles.topTimerPill}>
+                <View style={styles.redLiveDot} />
+                <Text style={styles.topTimerText}>
+                  {formatTimer(elapsedSeconds)}
+                </Text>
+              </View>
+
+              {/* Center: Scenario / AI Name */}
+              <View style={styles.topCenterTitleWrap}>
+                <Text style={styles.topCenterTitle} numberOfLines={1}>
+                  {scenario?.role || scenario?.title || "AI Evaluator"}
+                </Text>
+                {scenario?.title && scenario?.role ? (
+                  <Text style={styles.topCenterSubtitle} numberOfLines={1}>
+                    {scenario.title}
+                  </Text>
+                ) : null}
+              </View>
+
+              {/* Right: Transcript Circle Button */}
+              <TouchableOpacity
+                onPress={() => setIsTranscriptModalVisible(true)}
+                style={styles.topCircleBtn}
+                activeOpacity={0.8}
+                accessibilityLabel="Open full-screen transcript"
+              >
+                <MaterialCommunityIcons
+                  name="message-text-outline"
+                  size={20}
+                  color="#FFFFFF"
+                />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* ── Bottom-Left Dynamic Speaking/Listening Waveform Pill ───────── */}
+          <View
+            style={[
+              styles.bottomLeftSpeakingPill,
+              { bottom: Math.max(insets.bottom, 12) + 94 },
+            ]}
+            pointerEvents="none"
+          >
+            {!isMicOn && !isBotSpeaking ? (
+              <MaterialCommunityIcons
+                name="microphone-off"
+                size={15}
+                color="#FCA5A5"
+                style={{ marginRight: 6 }}
+              />
+            ) : (
+              <AnimatedWaveBars
+                color={speakingPillConfig.color}
+                isAnimating={speakingPillConfig.isAnimating}
+                size="sm"
+              />
+            )}
+            <Text style={styles.bottomLeftSpeakingText}>
+              {speakingPillConfig.label}
+            </Text>
+          </View>
+
+          {/* ── Bottom 3-Button Control Dock (Mic, Camera, End Call) ────────── */}
+          <View
+            style={[
+              styles.floatingControlsWrapper,
+              { bottom: Math.max(insets.bottom, 12) + 10 },
+            ]}
+            pointerEvents="box-none"
+          >
+            <View style={styles.bottomControlDock}>
+              {/* Mic Toggle Button */}
+              <TouchableOpacity
+                onPress={() => setIsMicOn(!isMicOn)}
+                style={[
+                  styles.waControlBtn,
+                  !isMicOn && styles.waControlBtnToggledOff,
+                ]}
+                activeOpacity={0.8}
+                accessibilityLabel={
+                  isMicOn ? "Mute microphone" : "Unmute microphone"
+                }
+              >
+                <MaterialCommunityIcons
+                  name={isMicOn ? "microphone" : "microphone-off"}
+                  size={22}
+                  color={isMicOn ? "#FFFFFF" : "#0F172A"}
+                />
+              </TouchableOpacity>
+
+              {/* Camera Toggle Button */}
+              <TouchableOpacity
+                onPress={handleToggleCamera}
+                style={[
+                  styles.waControlBtn,
+                  !isCameraOn && styles.waControlBtnToggledOff,
+                ]}
+                activeOpacity={0.8}
+                accessibilityLabel={
+                  isCameraOn ? "Turn camera off" : "Turn camera on"
+                }
+              >
+                <MaterialCommunityIcons
+                  name={isCameraOn ? "video-outline" : "video-off-outline"}
+                  size={23}
+                  color={isCameraOn ? "#FFFFFF" : "#0F172A"}
+                />
+              </TouchableOpacity>
+
+              {/* End Call Button (Red Circle) */}
+              <TouchableOpacity
+                onPress={handleEndSession}
+                style={styles.waEndCallBtn}
+                activeOpacity={0.85}
+                disabled={isGeneratingAssessment}
+                accessibilityLabel="End session"
+              >
+                {isGeneratingAssessment ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <MaterialCommunityIcons
+                    name="phone-hangup"
+                    size={24}
+                    color="#FFFFFF"
+                  />
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Animated.View>
+      )}
+
+      {/* ── Draggable Floating PiP (AI/User in Call Mode, or Live Session in Transcript Mode) ── */}
+      <Animated.View
+        style={[
+          styles.pipContainer,
+          { width: PIP_WIDTH, height: PIP_HEIGHT },
+          pipPan.getLayout(),
+        ]}
+        {...pipPanResponder.panHandlers}
+      >
+        {isTranscriptModalVisible
+          ? isUserMain
+            ? renderAIView(true)
+            : renderUserView(true)
+          : isUserMain
+          ? renderAIView(true)
+          : renderUserView(true)}
+
+        <View style={styles.pipSwapHint}>
           <MaterialCommunityIcons
-            name="message-text-outline"
-            size={22}
-            color="#1E1B4B"
+            name={
+              isTranscriptModalVisible ? "arrow-expand" : "swap-vertical"
+            }
+            size={12}
+            color="rgba(255,255,255,0.9)"
           />
-        </TouchableOpacity>
-
-        {/* Mic Toggle Button */}
-        <TouchableOpacity
-          onPress={() => setIsMicOn(!isMicOn)}
-          style={[styles.controlBtn, !isMicOn && styles.controlBtnMuted]}
-          activeOpacity={0.8}
-        >
-          <MaterialCommunityIcons
-            name={isMicOn ? "microphone" : "microphone-off"}
-            size={22}
-            color={isMicOn ? "#1E1B4B" : "#EF4444"}
-          />
-        </TouchableOpacity>
-
-        {/* Camera Toggle Button */}
-        <TouchableOpacity
-          onPress={handleToggleCamera}
-          style={[styles.controlBtn, !isCameraOn && styles.controlBtnOff]}
-          activeOpacity={0.8}
-        >
-          <MaterialCommunityIcons
-            name={isCameraOn ? "camera" : "camera-off"}
-            size={22}
-            color={isCameraOn ? "#1E1B4B" : "#EF4444"}
-          />
-        </TouchableOpacity>
-
-        {/* End Session Button */}
-        <TouchableOpacity
-          onPress={handleEndSession}
-          style={styles.endCallBtn}
-          activeOpacity={0.85}
-          disabled={isGeneratingAssessment}
-        >
-          {isGeneratingAssessment ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <>
-              <MaterialCommunityIcons name="phone-hangup" size={18} color="#FFFFFF" />
-              <Text style={styles.endCallBtnText}>End Session</Text>
-            </>
-          )}
-        </TouchableOpacity>
-      </View>
+        </View>
+      </Animated.View>
 
       {/* ── Ready to Start? Prompt Modal ───────────────── */}
       <Modal
@@ -1369,59 +1989,6 @@ export default function RoleplaySessionScreen({
         </View>
       </Modal>
 
-      {/* ── Conversation Transcript Modal (Image 2) ──────────────────────────── */}
-      <Modal
-        visible={isTranscriptModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setIsTranscriptModalVisible(false)}
-      >
-        <View style={styles.transcriptBackdrop}>
-          <View style={styles.transcriptModalContainer}>
-            <View style={styles.transcriptModalHeader}>
-              <Text style={styles.transcriptModalTitle}>Conversation Transcript</Text>
-              <TouchableOpacity
-                onPress={() => setIsTranscriptModalVisible(false)}
-                style={styles.transcriptModalCloseBtn}
-                activeOpacity={0.7}
-              >
-                <MaterialCommunityIcons name="close" size={22} color="#0F172A" />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView
-              style={styles.transcriptScrollView}
-              contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
-              showsVerticalScrollIndicator={false}
-            >
-              {transcript.length === 0 ? (
-                <Text style={styles.emptyTranscriptText}>No conversation yet.</Text>
-              ) : (
-                transcript.map((msg, idx) => {
-                  const isUser = msg.role === "user";
-                  return (
-                    <View
-                      key={idx}
-                      style={[
-                        styles.transcriptBubble,
-                        isUser ? styles.transcriptUserBubble : styles.transcriptBotBubble,
-                      ]}
-                    >
-                      <Text style={[styles.transcriptBubbleRole, isUser && { color: "#C7D2FE" }]}>
-                        {isUser ? "You" : scenario?.role || "AI Evaluator"}
-                      </Text>
-                      <Text style={[styles.transcriptBubbleText, isUser && { color: "#FFFFFF" }]}>
-                        {msg.text}
-                      </Text>
-                    </View>
-                  );
-                })
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
       {/* ── End Session Confirmation Modal (Themed replacement for Image 2) ───── */}
       <Modal
         visible={isEndModalVisible}
@@ -1474,7 +2041,7 @@ export default function RoleplaySessionScreen({
           <Text style={styles.loadingSubtext}>Please wait while AI analyzes your roleplay session.</Text>
         </View>
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -1484,156 +2051,251 @@ const styles = StyleSheet.create({
     backgroundColor: "#0B0F19",
   },
 
-  // ── Header Bar ─────────────────────────────────────────────────────────────
-  header: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    backgroundColor: "#111827",
-    borderBottomWidth: 1,
-    borderBottomColor: "#1F2937",
+  // ── Full-Screen Video Call Canvas ──────────────────────────────────────────
+  fullScreenWrapper: {
+    flex: 1,
   },
-  headerTitleContainer: {
+  fullScreenCanvas: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  fullScreenCenterContent: {
+    alignItems: "center",
+    justifyContent: "center",
+    width: "100%",
+    paddingHorizontal: 24,
+    paddingBottom: 40,
+  },
+  fullScreenUserWaveOverlay: {
+    position: "absolute",
+    bottom: 120,
+    alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
-    width: "100%",
+    backgroundColor: "rgba(6, 40, 30, 0.72)",
+    borderColor: "rgba(110, 231, 183, 0.45)",
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
   },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    marginRight: 10,
-  },
-  headerTitle: {
-    fontSize: 15,
+  fullScreenUserWaveText: {
+    fontSize: 13,
     fontWeight: "700",
-    color: "#F9FAFB",
-    flex: 1,
-    flexWrap: "wrap",
+    color: "#D1FAE5",
   },
-  botCardTimerBadge: {
+
+  // ── Top WhatsApp-Style Translucent Overlay Header ──────────────────────────
+  topOverlayHeader: {
     position: "absolute",
-    top: 12,
-    right: 12,
+    top: 0,
+    left: 16,
+    right: 16,
+    zIndex: 20,
+  },
+  topMinimalRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  topTimerPill: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "rgba(15, 23, 42, 0.45)",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 20,
     borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.15)",
-    zIndex: 10,
+    borderColor: "rgba(255, 255, 255, 0.14)",
+    gap: 6,
   },
-  botCardTimerText: {
-    fontSize: 12,
-    fontWeight: "600",
+  redLiveDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#EF4444",
+  },
+  topTimerText: {
+    fontSize: 13,
+    fontWeight: "700",
     color: "#FFFFFF",
-    marginLeft: 5,
     fontVariant: ["tabular-nums"],
   },
-
-  // ── Main Video Workspace (Image 4) ─────────────────────────────────────────
-  mainArea: {
+  topCenterTitleWrap: {
     flex: 1,
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    paddingBottom: 6,
-    gap: 10,
+    alignItems: "center",
+    justifyContent: "center",
   },
-
-  // Top Card: Bot side with Dynamic Adaptive Atmosphere
-  botCard: {
-    flex: 1,
+  topCenterTitle: {
+    fontSize: 15.5,
+    fontWeight: "700",
+    color: "#FFFFFF",
+    textShadowColor: "rgba(0, 0, 0, 0.45)",
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
+  topCenterSubtitle: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: "rgba(255, 255, 255, 0.8)",
+    marginTop: 1,
+    textShadowColor: "rgba(0, 0, 0, 0.45)",
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
+  topCircleBtn: {
+    width: 40,
+    height: 40,
     borderRadius: 20,
-    borderWidth: 1.5,
-    overflow: "hidden",
+    backgroundColor: "rgba(15, 23, 42, 0.45)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.16)",
     justifyContent: "center",
     alignItems: "center",
-    padding: 16,
-    position: "relative",
   },
-  botCardRoleBadge: {
-    position: "absolute",
-    top: 12,
-    left: 12,
+
+  // ── Full-Screen Transcript View ────────────────────────────────────────────
+  fullTranscriptContainer: {
+    flex: 1,
+    backgroundColor: "#0B0F19",
+  },
+  fullTranscriptHeader: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(15, 23, 42, 0.55)",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.15)",
-    gap: 5,
-    zIndex: 10,
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
   },
-  botCardRoleBadgeText: {
-    fontSize: 11,
+  fullTranscriptHeaderCenter: {
+    alignItems: "center",
+  },
+  fullTranscriptTitle: {
+    fontSize: 16,
     fontWeight: "700",
-    letterSpacing: 0.2,
+    color: "#F8FAFC",
+    marginBottom: 2,
   },
-  botContent: {
+  topTimerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  fullTranscriptScroll: {
+    flex: 1,
+  },
+  fullTranscriptEmpty: {
     alignItems: "center",
     justifyContent: "center",
-    width: "100%",
+    marginTop: 100,
+    paddingHorizontal: 32,
   },
+  fullTranscriptEmptyText: {
+    color: "#94A3B8",
+    fontSize: 14,
+    textAlign: "center",
+    marginTop: 12,
+    lineHeight: 20,
+  },
+  fullTranscriptUserBubble: {
+    alignSelf: "flex-end",
+    backgroundColor: "#4F46E5",
+    borderBottomRightRadius: 4,
+  },
+  fullTranscriptBotBubble: {
+    alignSelf: "flex-start",
+    backgroundColor: "#1E293B",
+    borderWidth: 1,
+    borderColor: "#334155",
+    borderBottomLeftRadius: 4,
+  },
+  fullTranscriptBubbleText: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: "#F8FAFC",
+  },
+
+  // ── Bottom-Left Speaking/Listening Pill ────────────────────────────────────
+  bottomLeftSpeakingPill: {
+    position: "absolute",
+    left: 18,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(15, 23, 42, 0.68)",
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.14)",
+    zIndex: 22,
+  },
+  bottomLeftSpeakingText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#F8FAFC",
+  },
+
+  // ── Full-Screen Avatar & Status Pill ───────────────────────────────────────
   avatarContainer: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: "rgba(255, 255, 255, 0.22)",
+    width: 124,
+    height: 124,
+    borderRadius: 62,
+    backgroundColor: "rgba(255, 255, 255, 0.2)",
     justifyContent: "center",
     alignItems: "center",
-    borderWidth: 2,
+    borderWidth: 2.5,
     shadowColor: "#000",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 6,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.3,
+    shadowRadius: 14,
+    elevation: 8,
   },
   avatarInner: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
+    width: 106,
+    height: 106,
+    borderRadius: 53,
     backgroundColor: "#FFFFFF",
     justifyContent: "center",
     alignItems: "center",
     shadowColor: "#000",
-    shadowOpacity: 0.15,
+    shadowOpacity: 0.16,
     shadowRadius: 8,
     elevation: 4,
   },
   avatarLetter: {
-    fontSize: 40,
+    fontSize: 48,
     fontWeight: "800",
   },
   botRoleName: {
-    fontSize: 19,
+    fontSize: 22,
     fontWeight: "800",
     color: "#FFFFFF",
-    marginBottom: 6,
+    marginBottom: 8,
     textAlign: "center",
     maxWidth: "88%",
-    letterSpacing: -0.2,
+    letterSpacing: -0.3,
   },
   speakingStatusPill: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    borderRadius: 22,
     borderWidth: 1,
-    marginBottom: 8,
+    marginBottom: 10,
     marginTop: 2,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.22,
     shadowRadius: 6,
     elevation: 3,
   },
   speakingStatusText: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: "700",
     letterSpacing: 0.2,
   },
@@ -1641,98 +2303,176 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
-    marginRight: 6,
+    marginRight: 7,
   },
   botMetaText: {
-    fontSize: 12,
+    fontSize: 12.5,
     color: "rgba(255, 255, 255, 0.75)",
     fontWeight: "500",
     marginTop: 2,
   },
 
-  // Bottom Card: User Camera side
-  userCard: {
-    flex: 1,
-    backgroundColor: "#000000",
-    borderRadius: 16,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "#1F2937",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  cameraOffContainer: {
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  cameraOffText: {
-    color: "#94A3B8",
-    fontSize: 14,
-    fontWeight: "500",
-    marginTop: 8,
-  },
-  userBadge: {
+  // ── Draggable + Tappable Picture-in-Picture (PiP) Tile ─────────────────────
+  pipContainer: {
     position: "absolute",
-    bottom: 12,
-    right: 12,
+    top: 0,
+    left: 0,
+    borderRadius: 18,
+    overflow: "hidden",
+    backgroundColor: "#0F172A",
+    borderWidth: 2,
+    borderColor: "rgba(255, 255, 255, 0.9)",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.45,
+    shadowRadius: 12,
+    elevation: 12,
+    zIndex: 24,
+  },
+  pipInnerFill: {
+    flex: 1,
+    width: "100%",
+    height: "100%",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  pipAvatarCenter: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingBottom: 10,
+  },
+  pipAvatarRing: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "rgba(255, 255, 255, 0.2)",
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1.5,
+  },
+  pipAvatarInner: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "#FFFFFF",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  pipAvatarLetter: {
+    fontSize: 20,
+    fontWeight: "800",
+  },
+  pipWaveRow: {
+    marginTop: -6,
+    marginBottom: 4,
+  },
+  pipNameBadge: {
+    position: "absolute",
+    bottom: 8,
+    left: 8,
+    right: 8,
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(15, 23, 42, 0.75)",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-    gap: 4,
+    backgroundColor: "rgba(15, 23, 42, 0.72)",
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 10,
+    gap: 5,
+    alignSelf: "flex-start",
   },
-  userBadgeDot: {
+  pipStatusDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: "#10B981",
   },
-  userBadgeText: {
+  pipNameText: {
     color: "#FFFFFF",
-    fontSize: 11,
-    fontWeight: "600",
+    fontSize: 10.5,
+    fontWeight: "700",
+    flexShrink: 1,
   },
-
-  // ── Bottom Controls Bar (Image 1 style) ───────────────────────────────────
-  bottomControlsBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-around",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    backgroundColor: "#111827",
-    borderTopWidth: 1,
-    borderTopColor: "#1F2937",
-  },
-  controlBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: "#E2E8F0",
+  pipMutedBadge: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: "rgba(239, 68, 68, 0.88)",
     justifyContent: "center",
     alignItems: "center",
   },
-  controlBtnMuted: {
-    backgroundColor: "#FEE2E2",
+  pipLiveWaveBadge: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    backgroundColor: "rgba(6, 40, 30, 0.78)",
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderWidth: 1,
+    borderColor: "rgba(110, 231, 183, 0.45)",
   },
-  controlBtnOff: {
-    backgroundColor: "#FEE2E2",
+  pipSwapHint: {
+    position: "absolute",
+    top: 8,
+    left: 8,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: "rgba(15, 23, 42, 0.52)",
+    justifyContent: "center",
+    alignItems: "center",
   },
-  endCallBtn: {
+
+  // ── Floating WhatsApp-Style Bottom Controls Dock ───────────────────────────
+  floatingControlsWrapper: {
+    position: "absolute",
+    left: 18,
+    right: 18,
+    alignItems: "center",
+    zIndex: 25,
+  },
+  bottomControlDock: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#EF4444",
-    paddingHorizontal: 20,
-    paddingVertical: 13,
-    borderRadius: 24,
-    gap: 6,
+    justifyContent: "center",
+    gap: 20,
+    backgroundColor: "rgba(20, 22, 30, 0.72)",
+    borderRadius: 34,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.14)",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.35,
+    shadowRadius: 14,
+    elevation: 14,
   },
-  endCallBtnText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "700",
+  waControlBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "rgba(255, 255, 255, 0.16)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  waControlBtnToggledOff: {
+    backgroundColor: "#FFFFFF",
+  },
+  waEndCallBtn: {
+    width: 54,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "#EF4444",
+    justifyContent: "center",
+    alignItems: "center",
+    shadowColor: "#EF4444",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    elevation: 6,
   },
 
   // ── Ready to Start? Prompt Modal ───────────────────────────────────────────
