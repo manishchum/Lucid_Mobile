@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
 	View,
 	Text,
@@ -8,7 +8,6 @@ import {
 	ActivityIndicator,
 	RefreshControl,
 	StatusBar,
-	Alert,
 	Modal,
 	Pressable,
 	BackHandler,
@@ -26,6 +25,7 @@ import { useFeatureGating, FEATURES } from "../../../hooks/useFeatureGating";
 import { eventBus } from "../../../utils/EventBus";
 import { logger } from "../../../utils/UnifiedLogger";
 import { useRealtimeSubscription } from "../../../hooks/useRealtimeSubscription";
+import { rp } from "./theme";
 
 type DifficultyFilter = "All" | "Easy" | "Medium" | "Hard";
 type DifficultySortOption = "default" | "easy_first" | "hard_first";
@@ -41,33 +41,33 @@ const DIFFICULTY_FILTERS: {
 	{
 		id: "All",
 		label: "All",
-		activeBg: "#4F46E5",
-		activeBorder: "#4F46E5",
-		activeText: "#FFFFFF",
+		activeBg: rp.color.primary,
+		activeBorder: rp.color.primary,
+		activeText: rp.color.onPrimary,
 	},
 	{
 		id: "Easy",
 		label: "Easy",
-		dotColor: "#059669",
-		activeBg: "#ECFDF5",
-		activeBorder: "#059669",
-		activeText: "#059669",
+		dotColor: rp.color.success,
+		activeBg: rp.color.successTint,
+		activeBorder: rp.color.success,
+		activeText: rp.color.success,
 	},
 	{
 		id: "Medium",
 		label: "Medium",
-		dotColor: "#2563EB",
-		activeBg: "#EFF6FF",
-		activeBorder: "#2563EB",
-		activeText: "#2563EB",
+		dotColor: rp.color.warning,
+		activeBg: rp.color.warningTint,
+		activeBorder: rp.color.warning,
+		activeText: rp.color.warning,
 	},
 	{
 		id: "Hard",
 		label: "Hard",
-		dotColor: "#DC2626",
-		activeBg: "#FEF2F2",
-		activeBorder: "#DC2626",
-		activeText: "#DC2626",
+		dotColor: rp.color.danger,
+		activeBg: rp.color.dangerTint,
+		activeBorder: rp.color.danger,
+		activeText: rp.color.danger,
 	},
 ];
 
@@ -119,24 +119,15 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 	const { hasFeature, addonsKnown } = useFeatureGating();
 	const showRoleplay = hasFeature(FEATURES.ROLE_PLAY);
 
-	// Screen-level gating: redirect if roleplay is toggled off
-	useEffect(() => {
-		if (addonsKnown && !showRoleplay) {
-			Alert.alert(
-				"Access Restricted",
-				"The Roleplay module is not enabled for your company plan.",
-				[
-					{
-						text: "OK",
-						onPress: () => navigation.navigate(APP_ROUTES.HOME),
-					},
-				],
-			);
-		}
-	}, [addonsKnown, showRoleplay, navigation]);
+	// When the module is off we render an inline "Feature Disabled" view below
+	// (no launch-time alert, per HIG Alerts › Best practices).
 
-	const [isLoading, setIsLoading] = useState(true);
-	const [isRefreshing, setIsRefreshing] = useState(false);
+	// One status instead of two booleans: loading -> ready <-> refreshing, or error.
+	const [status, setStatus] = useState<"loading" | "ready" | "refreshing" | "error">("loading");
+	const isLoading = status === "loading";
+	const isRefreshing = status === "refreshing";
+	// Newest request wins: realtime events and refreshes can overlap and resolve out of order.
+	const loadSeqRef = useRef(0);
 	const [isInfoModalVisible, setIsInfoModalVisible] = useState(false);
 
 	const [scenarios, setScenarios] = useState<Scenario[]>([]);
@@ -218,20 +209,27 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 	}, [searchMatchedScenarios, difficultyFilter, sortBy]);
 
 	const loadData = useCallback(async () => {
-		if (!userEmail) return;
+		if (!userEmail) {
+			// Nothing to load yet; never leave a pull-to-refresh spinner stuck.
+			setStatus((prev) => (prev === "refreshing" ? "ready" : prev));
+			return;
+		}
+		const seq = ++loadSeqRef.current;
 		try {
 			const data = await getUserRoleplayData(userEmail);
+			if (seq !== loadSeqRef.current) return; // a newer request superseded this one
 			if (data) {
 				setScenarios(data.scenarios || []);
 				if (data.limits) setLimits(data.limits);
-				if (data.remainingAttempts)
-					setRemainingAttempts(data.remainingAttempts);
+				if (data.remainingAttempts) setRemainingAttempts(data.remainingAttempts);
+				setStatus("ready");
+			} else {
+				setStatus("error");
 			}
 		} catch (e) {
+			if (seq !== loadSeqRef.current) return;
 			logger.error("[RoleplayScreen] Error loading data:", e);
-		} finally {
-			setIsLoading(false);
-			setIsRefreshing(false);
+			setStatus("error");
 		}
 	}, [userEmail]);
 
@@ -277,7 +275,7 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 	}, [handleBack]);
 
 	const onRefresh = () => {
-		setIsRefreshing(true);
+		setStatus("refreshing");
 		loadData();
 	};
 
@@ -356,37 +354,44 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 				<TouchableOpacity
 					onPress={handleBack}
 					activeOpacity={0.7}
-					hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+					style={styles.headerBtn}
+					accessibilityRole="button"
+					accessibilityLabel="Back">
 					<MaterialCommunityIcons
 						name="arrow-left"
 						size={24}
-						color="#0F172A"
+						color={rp.color.text}
 					/>
 				</TouchableOpacity>
-				<Text style={styles.headerTitle}>Roleplay Practice</Text>
+				<Text style={styles.headerTitle} accessibilityRole="header">
+					Roleplay Practice
+				</Text>
 				<TouchableOpacity
 					onPress={() => setIsInfoModalVisible(true)}
 					activeOpacity={0.7}
-					hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+					style={styles.headerBtn}
+					accessibilityRole="button"
 					accessibilityLabel="Roleplay guidelines">
 					<MaterialCommunityIcons
 						name="information-outline"
-						size={21}
-						color="#4F46E5"
+						size={24}
+						color={rp.color.primary}
 					/>
 				</TouchableOpacity>
 			</View>
 
 			{/* Scenarios Count Info */}
-			{!isLoading && scenarios.length > 0 && (
+			{/* {!isLoading && scenarios.length > 0 && (
 				<View style={styles.infoBanner}>
 					<View style={styles.infoBannerLeft}>
 						<MaterialCommunityIcons
 							name="account-voice"
 							size={18}
-							color="#6366F1"
+							color={rp.color.primary}
+							importantForAccessibility="no"
+							accessibilityElementsHidden
 						/>
-						<Text style={styles.infoBannerText}>
+						<Text style={styles.infoBannerText} accessibilityLiveRegion="polite">
 							{searchQuery.trim().length > 0 ||
 							difficultyFilter !== "All"
 								? `Showing ${filteredScenarios.length} of ${scenarios.length} scenario${scenarios.length !== 1 ? "s" : ""}`
@@ -397,12 +402,14 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 						<TouchableOpacity
 							onPress={handleResetFilters}
 							activeOpacity={0.7}
-							hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+							style={styles.resetBtn}
+							accessibilityRole="button"
+							accessibilityLabel="Reset search and filters">
 							<Text style={styles.resetText}>Reset</Text>
 						</TouchableOpacity>
 					)}
 				</View>
-			)}
+			)} */}
 
 			{/* Search, Sort & Difficulty Filter Controls */}
 			{!isLoading && scenarios.length > 0 && (
@@ -412,30 +419,30 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 							<MaterialCommunityIcons
 								name="magnify"
 								size={18}
-								color="#94A3B8"
+								color={rp.color.textSubtle}
+								importantForAccessibility="no"
+								accessibilityElementsHidden
 							/>
 							<TextInput
 								style={styles.searchInput}
-								placeholder="Search scenarios..."
-								placeholderTextColor="#94A3B8"
+								placeholder="Search scenarios"
+								placeholderTextColor={rp.color.textSubtle}
 								value={searchQuery}
 								onChangeText={setSearchQuery}
 								returnKeyType="search"
+								autoCorrect={false}
+								accessibilityLabel="Search scenarios"
 							/>
 							{searchQuery.length > 0 && (
 								<TouchableOpacity
 									onPress={() => setSearchQuery("")}
-									hitSlop={{
-										top: 8,
-										bottom: 8,
-										left: 8,
-										right: 8,
-									}}
+									style={styles.clearBtn}
+									accessibilityRole="button"
 									accessibilityLabel="Clear search">
 									<MaterialCommunityIcons
 										name="close-circle"
-										size={16}
-										color="#CBD5E1"
+										size={20}
+										color={rp.color.textSubtle}
 									/>
 								</TouchableOpacity>
 							)}
@@ -448,7 +455,8 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 							]}
 							onPress={() => setSortMenuOpen(true)}
 							activeOpacity={0.8}
-							accessibilityLabel="Sort by difficulty">
+							accessibilityRole="button"
+							accessibilityLabel={`Sort by difficulty, currently ${activeSortOption.label}`}>
 							<MaterialCommunityIcons
 								name={activeSortOption.icon as any}
 								size={16}
@@ -485,17 +493,28 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 									onPress={() =>
 										setDifficultyFilter(filter.id)
 									}
-									activeOpacity={0.75}>
-									{filter.dotColor && (
-										<View
-											style={[
-												styles.filterDot,
-												{
-													backgroundColor:
-														filter.dotColor,
-												},
-											]}
+									activeOpacity={0.75}
+									accessibilityRole="button"
+									accessibilityState={{ selected: isSelected }}
+									accessibilityLabel={`${filter.label}, ${count} scenario${count === 1 ? "" : "s"}`}>
+									{isSelected ? (
+										<MaterialCommunityIcons
+											name="check"
+											size={14}
+											color={filter.activeText}
 										/>
+									) : (
+										filter.dotColor && (
+											<View
+												style={[
+													styles.filterDot,
+													{
+														backgroundColor:
+															filter.dotColor,
+													},
+												]}
+											/>
+										)
 									)}
 									<Text
 										style={[
@@ -538,8 +557,26 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 			{/* Main Content */}
 			{isLoading ? (
 				<View style={styles.loadingContainer}>
-					<ActivityIndicator size="large" color="#6366F1" />
-					<Text style={styles.loadingText}>Loading Roleplays...</Text>
+					<ActivityIndicator size="large" color={rp.color.primary} />
+					<Text style={styles.loadingText}>Loading your scenarios</Text>
+				</View>
+			) : status === "error" && scenarios.length === 0 ? (
+				<View style={styles.emptyContainer}>
+					<MaterialCommunityIcons name="cloud-off-outline" size={48} color="#94A3B8" />
+					<Text style={styles.emptyTitle}>Couldn't load your roleplays</Text>
+					<Text style={styles.emptySubtext}>
+						Check your connection and try again.
+					</Text>
+					<TouchableOpacity
+						style={styles.clearSearchBtn}
+						onPress={() => {
+							setStatus("loading");
+							loadData();
+						}}
+						activeOpacity={0.8}
+						accessibilityRole="button">
+						<Text style={styles.clearSearchBtnText}>Try Again</Text>
+					</TouchableOpacity>
 				</View>
 			) : (
 				<FlatList
@@ -552,6 +589,7 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 							remainingAttempts={
 								remainingAttempts[item.scenario_id]
 							}
+							totalAttempts={limits.retryLimit}
 							onPressStart={handleStartRoleplay}
 						/>
 					)}
@@ -560,7 +598,8 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 						<RefreshControl
 							refreshing={isRefreshing}
 							onRefresh={onRefresh}
-							colors={["#6366F1"]}
+							colors={[rp.color.primary]}
+							tintColor={rp.color.primary}
 						/>
 					}
 					ListEmptyComponent={
@@ -587,7 +626,8 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 								<TouchableOpacity
 									style={styles.clearSearchBtn}
 									onPress={handleResetFilters}
-									activeOpacity={0.8}>
+									activeOpacity={0.8}
+									accessibilityRole="button">
 									<Text style={styles.clearSearchBtnText}>
 										Clear Filters
 									</Text>
@@ -640,7 +680,10 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 										setSortBy(opt.id);
 										setSortMenuOpen(false);
 									}}
-									activeOpacity={0.75}>
+									activeOpacity={0.75}
+									accessibilityRole="menuitem"
+									accessibilityState={{ selected: isSelected }}
+									accessibilityLabel={opt.label}>
 									<MaterialCommunityIcons
 										name={opt.icon as any}
 										size={17}
@@ -682,9 +725,6 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 					<Pressable
 						style={styles.modalSheet}
 						onPress={(e) => e.stopPropagation()}>
-						{/* Sheet Handle */}
-						<View style={styles.sheetHandle} />
-
 						{/* Modal Header */}
 						<View style={styles.modalHeader}>
 							<View style={styles.modalTitleRow}>
@@ -708,12 +748,8 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 								onPress={() => setIsInfoModalVisible(false)}
 								style={styles.modalCloseBtn}
 								activeOpacity={0.7}
-								hitSlop={{
-									top: 8,
-									bottom: 8,
-									left: 8,
-									right: 8,
-								}}>
+								accessibilityRole="button"
+								accessibilityLabel="Close guidelines">
 								<MaterialCommunityIcons
 									name="close"
 									size={20}
@@ -793,10 +829,9 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 						<TouchableOpacity
 							style={styles.modalActionBtn}
 							onPress={() => setIsInfoModalVisible(false)}
-							activeOpacity={0.85}>
-							<Text style={styles.modalActionBtnText}>
-								Got It, Let's Practice
-							</Text>
+							activeOpacity={0.85}
+							accessibilityRole="button">
+							<Text style={styles.modalActionBtnText}>Got It</Text>
 						</TouchableOpacity>
 					</Pressable>
 				</Pressable>
@@ -811,18 +846,18 @@ const styles = StyleSheet.create({
 		backgroundColor: "#F8FAFC",
 	},
 	header: {
-		paddingVertical: 16,
+		paddingVertical: 4,
 		flexDirection: "row",
 		alignItems: "center",
 		justifyContent: "space-between",
-		paddingHorizontal: 16,
+		paddingHorizontal: 8,
 		borderBottomWidth: 1,
-		borderBottomColor: "#E2E8F0",
+		borderBottomColor: rp.color.divider,
 	},
 	headerTitle: {
-		fontSize: 18,
-		fontWeight: "700",
-		color: "#0F172A",
+		fontSize: 17,
+		fontWeight: "600",
+		color: rp.color.text,
 	},
 	infoBanner: {
 		flexDirection: "row",
@@ -845,14 +880,35 @@ const styles = StyleSheet.create({
 		flex: 1,
 	},
 	infoBannerText: {
-		fontSize: 13,
-		fontWeight: "600",
-		color: "#4338CA",
+		fontSize: 15,
+		fontWeight: "500",
+		color: rp.color.text,
+		flexShrink: 1,
 	},
 	resetText: {
-		fontSize: 12,
-		fontWeight: "700",
-		color: "#4F46E5",
+		fontSize: 15,
+		fontWeight: "600",
+		color: rp.color.primary,
+	},
+	headerBtn: {
+		width: rp.hit,
+		height: rp.hit,
+		alignItems: "center",
+		justifyContent: "center",
+	},
+	resetBtn: {
+		minHeight: rp.hit,
+		minWidth: rp.hit,
+		alignItems: "center",
+		justifyContent: "center",
+		paddingLeft: 8,
+	},
+	clearBtn: {
+		width: rp.hit,
+		height: rp.hit,
+		marginRight: -12,
+		alignItems: "center",
+		justifyContent: "center",
 	},
 
 	// ── Info Modal / Bottom Sheet ───────────────────────────────────────────────
@@ -908,14 +964,14 @@ const styles = StyleSheet.create({
 		color: "#0F172A",
 	},
 	modalSubtitle: {
-		fontSize: 12,
-		color: "#64748B",
+		fontSize: 14,
+		color: rp.color.textMuted,
 		marginTop: 2,
 	},
 	modalCloseBtn: {
-		width: 32,
-		height: 32,
-		borderRadius: 16,
+		width: rp.hit,
+		height: rp.hit,
+		borderRadius: rp.hit / 2,
 		backgroundColor: "#F1F5F9",
 		justifyContent: "center",
 		alignItems: "center",
@@ -953,13 +1009,14 @@ const styles = StyleSheet.create({
 		marginBottom: 3,
 	},
 	tipBody: {
-		fontSize: 12.5,
-		color: "#475569",
-		lineHeight: 18,
+		fontSize: 14,
+		color: rp.color.textMuted,
+		lineHeight: 20,
 	},
 	modalActionBtn: {
-		backgroundColor: "#4F46E5",
+		backgroundColor: rp.color.primary,
 		borderRadius: 14,
+		minHeight: 50,
 		paddingVertical: 14,
 		alignItems: "center",
 		justifyContent: "center",
@@ -1002,13 +1059,15 @@ const styles = StyleSheet.create({
 		marginTop: 12,
 	},
 	emptySubtext: {
-		fontSize: 13,
-		color: "#64748B",
+		fontSize: 15,
+		color: rp.color.textMuted,
 		textAlign: "center",
 		marginTop: 6,
-		lineHeight: 18,
+		lineHeight: 21,
 	},
 	clearSearchBtn: {
+		minHeight: rp.hit,
+		justifyContent: "center",
 		marginTop: 16,
 		backgroundColor: "#EEF2FF",
 		borderRadius: 10,
@@ -1078,9 +1137,9 @@ const styles = StyleSheet.create({
 		borderColor: "#C7D2FE",
 	},
 	sortButtonText: {
-		fontSize: 13,
+		fontSize: 14,
 		fontWeight: "600",
-		color: "#4F46E5",
+		color: rp.color.primary,
 	},
 	filterChipsRow: {
 		paddingHorizontal: 16,
@@ -1091,12 +1150,12 @@ const styles = StyleSheet.create({
 		flexDirection: "row",
 		alignItems: "center",
 		gap: 6,
+		minHeight: rp.hit,
 		backgroundColor: "#FFFFFF",
-		borderRadius: 20,
-		paddingHorizontal: 12,
-		paddingVertical: 7,
+		borderRadius: 22,
+		paddingHorizontal: 14,
 		borderWidth: 1,
-		borderColor: "#E2E8F0",
+		borderColor: rp.color.border,
 	},
 	filterDot: {
 		width: 7,
@@ -1104,9 +1163,9 @@ const styles = StyleSheet.create({
 		borderRadius: 4,
 	},
 	filterChipText: {
-		fontSize: 12.5,
+		fontSize: 14,
 		fontWeight: "600",
-		color: "#475569",
+		color: rp.color.textMuted,
 	},
 	filterCountBadge: {
 		backgroundColor: "#F1F5F9",
@@ -1120,9 +1179,9 @@ const styles = StyleSheet.create({
 		backgroundColor: "rgba(255, 255, 255, 0.22)",
 	},
 	filterCountText: {
-		fontSize: 11,
+		fontSize: 12,
 		fontWeight: "700",
-		color: "#64748B",
+		color: rp.color.textMuted,
 	},
 
 	// ── Sort Dropdown Menu ───────────────────────────────────────────────────────
@@ -1147,9 +1206,9 @@ const styles = StyleSheet.create({
 		elevation: 8,
 	},
 	sortMenuTitle: {
-		fontSize: 11,
-		fontWeight: "800",
-		color: "#94A3B8",
+		fontSize: 12,
+		fontWeight: "700",
+		color: rp.color.textSubtle,
 		textTransform: "uppercase",
 		letterSpacing: 0.4,
 		paddingHorizontal: 12,
@@ -1167,9 +1226,9 @@ const styles = StyleSheet.create({
 		backgroundColor: "#EEF2FF",
 	},
 	sortMenuItemText: {
-		fontSize: 14,
+		fontSize: 15,
 		fontWeight: "600",
-		color: "#475569",
+		color: rp.color.textMuted,
 	},
 	sortMenuItemTextActive: {
 		color: "#4F46E5",

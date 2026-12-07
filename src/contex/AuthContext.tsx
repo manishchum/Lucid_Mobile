@@ -29,6 +29,7 @@ import {
   toE164Phone,
 } from "../utils/countries";
 import { getMobileDeviceId } from "../utils/deviceId";
+import { isSystemPromptActive } from "../utils/systemPromptGuard";
 import { logger } from "../utils/UnifiedLogger";
 import { maskPhone } from "../utils/sanitizer";
 import { offlineQueue } from "../utils/offlineQueue";
@@ -752,6 +753,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!isLoggedIn || !cachedUser?.userId) return;
 
     const handleAppStateChange = (nextState: AppStateStatus) => {
+      // A system permission dialog is not the user leaving the app: keep prevState as is.
+      if (isSystemPromptActive()) return;
       const prevState = appStateRef.current;
       appStateRef.current = nextState;
 
@@ -828,22 +831,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const closeSocket = () => {
       cleanupTimers();
-      if (authWsRef.current) {
+      const old = authWsRef.current;
+      authWsRef.current = null;
+      if (old) {
+        // Detach first: otherwise this deliberate close fires onclose, which schedules a
+        // reconnect, which closes the new socket, which schedules a reconnect... forever.
+        old.onopen = null;
+        old.onmessage = null;
+        old.onerror = null;
+        old.onclose = null;
         try {
-          authWsRef.current.close();
+          old.close();
         } catch {}
-        authWsRef.current = null;
       }
     };
+    // Only the newest connect attempt may create a socket (an AppState "active" event can
+    // overlap the initial connect while the tokens are being fetched).
+    let connectSeq = 0;
 
     const connectAuthWS = async (forceRefreshToken = false) => {
       if (!active || !isForeground) return;
+      const seq = ++connectSeq;
       try {
         const [deviceId, token] = await Promise.all([
           getMobileDeviceId(),
           forceRefreshToken ? refreshFirebaseToken() : getFirebaseToken(),
         ]);
-        if (!active || !isForeground || !deviceId || !token) return;
+        if (!active || !isForeground || !deviceId || !token || seq !== connectSeq) return;
 
         closeSocket();
 
@@ -923,6 +937,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     const sub = AppState.addEventListener("change", (nextState) => {
+      if (isSystemPromptActive()) return;
       if (nextState === "active") {
         isForeground = true;
         if (!authWsRef.current || authWsRef.current.readyState !== WebSocket.OPEN) {

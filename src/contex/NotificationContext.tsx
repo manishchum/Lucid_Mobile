@@ -47,6 +47,7 @@ import { useRealtimeSubscription } from "../hooks/useRealtimeSubscription";
 import { FeedbackBottomSheet } from "../components/notifications/FeedbackBottomSheet";
 import { emitSessionInvalid } from "../api/sessionEvents";
 import { getMobileDeviceId } from "../utils/deviceId";
+import { isSystemPromptActive } from "../utils/systemPromptGuard";
 
 let isMessagingSupported = false;
 try {
@@ -716,6 +717,8 @@ export const NotificationProvider = ({
     };
 
     const handleAppStateChange = (nextAppState: AppStateStatus) => {
+      // A system permission dialog is not the user leaving the app: do nothing.
+      if (isSystemPromptActive()) return;
       if (nextAppState === "active" && active) {
         isForeground.current = true;
         logger.info(

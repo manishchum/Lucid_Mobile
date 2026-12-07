@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -18,7 +18,7 @@ import {
   Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, useRoute } from "@react-navigation/native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 
 import { useAuth } from "../../contex/AuthContext";
@@ -32,6 +32,7 @@ import {
   getDashboardSummary,
 } from "../../api/users/Request";
 import { getUserRoleplayReports, RoleplaySession } from "../../api/roleplay";
+import RoleplayReportsTab from "./roleplay/components/RoleplayReportsTab";
 import { eventBus } from "../../utils/EventBus";
 import { useRealtimeSubscription } from "../../hooks/useRealtimeSubscription";
 import { ModuleCardItem } from "../../components/reports/ModuleCardItem";
@@ -486,6 +487,10 @@ const FormattedMarkdownText = ({
 export default function ReportsScreen() {
   const { width } = useWindowDimensions();
   const navigation = useNavigation<any>();
+  const route = useRoute<any>();
+  // Deep link from the post-call summary: open the Roleplay tab with that session expanded.
+  const deepLinkTab: string | undefined = route.params?.tab;
+  const deepLinkSessionId: string | undefined = route.params?.roleplaySessionId;
   const { cachedUser } = useAuth();
   const { company } = useTenant();
   const { hasFeature, addonsKnown } = useFeatureGating();
@@ -507,13 +512,14 @@ export default function ReportsScreen() {
   }, [addonsKnown, showReports, navigation]);
 
   // Tab State
-  const [activeTab, setActiveTab] = useState<"history" | "style" | "roleplay">("history");
+  const [activeTab, setActiveTab] = useState<"history" | "style" | "roleplay">(
+    deepLinkTab === "roleplay" ? "roleplay" : "history"
+  );
 
   // Roleplay tab state
   const [roleplaySessions, setRoleplaySessions] = useState<RoleplaySession[]>([]);
   const [roleplayLoading, setRoleplayLoading] = useState(false);
   const [roleplayRefreshing, setRoleplayRefreshing] = useState(false);
-  const [expandedRoleplaySessions, setExpandedRoleplaySessions] = useState<Record<string, boolean>>({});
 
   // Expanded card state
   const [expandedModules, setExpandedModules] = useState<
@@ -846,23 +852,6 @@ export default function ReportsScreen() {
     await loadRoleplaySessions();
   }, [loadRoleplaySessions]);
 
-  const toggleRoleplaySession = (id: string) => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setExpandedRoleplaySessions((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const roleplayStats = useMemo(() => {
-    if (roleplaySessions.length === 0) return null;
-    const scores = roleplaySessions
-      .map((s) => s.roleplay_assessments?.[0]?.overall_score)
-      .filter((s): s is number => typeof s === "number");
-    if (scores.length === 0) return null;
-    return {
-      total: roleplaySessions.length,
-      avg: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length),
-      best: Math.max(...scores),
-    };
-  }, [roleplaySessions]);
 
   // Collapsible toggle helpers
   const toggleModule = (id: string) => {
@@ -1227,213 +1216,17 @@ export default function ReportsScreen() {
             />
           )
         ) : activeTab === "roleplay" ? (
-            <ScrollView
-              contentContainerStyle={styles.listContent}
-              refreshControl={
-                <RefreshControl
-                  refreshing={roleplayRefreshing}
-                  onRefresh={onRoleplayRefresh}
-                  colors={["#4F46E5"]}
-                  progressViewOffset={REFRESH_PROGRESS_OFFSET}
-                />
-              }
-            >
-              {roleplayLoading ? (
-                <View style={styles.loadingContainer}>
-                  <ActivityIndicator size="large" color="#6366F1" />
-                  <Text style={styles.loadingText}>Loading roleplay sessions...</Text>
-                </View>
-              ) : roleplaySessions.length === 0 ? (
-                <View style={styles.emptyContainer}>
-                  <View style={styles.emptyIconCircle}>
-                    <MaterialCommunityIcons name="account-voice-off" size={48} color="#94A3B8" />
-                  </View>
-                  <Text style={styles.emptyTitle}>No Role-Play Sessions Yet</Text>
-                  <Text style={styles.emptySubtitle}>
-                    Start practicing with AI-powered roleplay scenarios to see your reports here.
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.rpCTABtn}
-                    onPress={() => navigation.navigate(STACK_ROUTES.ROLEPLAY as never)}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.rpCTABtnText}>Start Your First Role-Play</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : (
-                <>
-                  {/* Clean Minimalist Stats Bar */}
-                  {roleplayStats && (
-                    <View style={styles.rpStatsContainer}>
-                      <View style={styles.rpStatCol}>
-                        <Text style={styles.rpStatValue}>{roleplayStats.total}</Text>
-                        <Text style={styles.rpStatLabel}>Total Sessions</Text>
-                      </View>
-                      <View style={styles.rpStatDivider} />
-                      <View style={styles.rpStatCol}>
-                        <Text style={styles.rpStatValue}>{roleplayStats.avg}%</Text>
-                        <Text style={styles.rpStatLabel}>Avg Score</Text>
-                      </View>
-                      <View style={styles.rpStatDivider} />
-                      <View style={styles.rpStatCol}>
-                        <Text style={[styles.rpStatValue, { color: "#4F46E5" }]}>
-                          {roleplayStats.best}%
-                        </Text>
-                        <Text style={styles.rpStatLabel}>Best Score</Text>
-                      </View>
-                    </View>
-                  )}
-
-                  {/* Section Heading */}
-                  <View style={styles.rpSectionHeaderRow}>
-                    <Text style={styles.rpSectionHeading}>Practice Sessions</Text>
-                  </View>
-
-                  {/* Session Cards */}
-                  {roleplaySessions.map((session) => {
-                    const assessment = session.roleplay_assessments?.[0];
-                    const score = assessment?.overall_score ?? null;
-                    const isExpanded = !!expandedRoleplaySessions[session.id];
-
-                    // Parse params
-                    const rawParams = assessment?.parameters || {};
-                    const paramsList: Array<{ name: string; score: number; feedback: string }> = [];
-                    if (Array.isArray(rawParams)) {
-                      rawParams.forEach((p: any) =>
-                        paramsList.push({ name: p.name || "Parameter", score: p.score ?? 0, feedback: p.feedback || "" })
-                      );
-                    } else if (typeof rawParams === "object") {
-                      Object.keys(rawParams).forEach((key) => {
-                        const item = rawParams[key];
-                        paramsList.push({ name: item.name || key, score: item.score ?? 0, feedback: item.feedback || "" });
-                      });
-                    }
-
-                    const dateStr = session.started_at
-                      ? new Date(session.started_at).toLocaleDateString("en-US", {
-                          month: "short",
-                          day: "numeric",
-                          year: "numeric",
-                        })
-                      : "Recent";
-
-                    return (
-                      <TouchableOpacity
-                        key={session.id}
-                        style={styles.rpSessionCard}
-                        onPress={() => toggleRoleplaySession(session.id)}
-                        activeOpacity={0.7}
-                      >
-                        {/* Card Header: Title (Full, No Truncation) + Meta + Score Pill + Chevron */}
-                        <View style={styles.rpSessionCardHeader}>
-                          <View style={{ flex: 1, marginRight: 12 }}>
-                            <Text style={styles.rpSessionTitle}>
-                              {session.scenario_title || "Roleplay Session"}
-                            </Text>
-                            <View style={styles.rpSessionMeta}>
-                              <Text style={styles.rpSessionDate}>{dateStr}</Text>
-                              {session.scenario_difficulty ? (
-                                <>
-                                  <Text style={styles.rpMetaBullet}>•</Text>
-                                  <Text style={styles.rpDiffText}>
-                                    {session.scenario_difficulty}
-                                  </Text>
-                                </>
-                              ) : null}
-                              {session.duration_seconds && session.duration_seconds > 0 ? (
-                                <>
-                                  <Text style={styles.rpMetaBullet}>•</Text>
-                                  <Text style={styles.rpSessionDate}>
-                                    {Math.round(session.duration_seconds / 60)} min
-                                  </Text>
-                                </>
-                              ) : null}
-                            </View>
-                          </View>
-
-                          <View style={styles.rpCardRightAction}>
-                            {score !== null ? (
-                              <View style={styles.rpScorePill}>
-                                <Text style={styles.rpScorePillText}>{score}%</Text>
-                              </View>
-                            ) : null}
-                            <MaterialCommunityIcons
-                              name={isExpanded ? "chevron-up" : "chevron-down"}
-                              size={18}
-                              color="#94A3B8"
-                            />
-                          </View>
-                        </View>
-
-                        {/* Expanded Content */}
-                        {isExpanded && (
-                          <View style={styles.rpExpandedContent}>
-                            {assessment?.summary ? (
-                              <View style={{ marginBottom: 12 }}>
-                                <BulletLinesText
-                                  text={assessment.summary}
-                                  textColor="#475569"
-                                  bulletColor="#4F46E5"
-                                  textStyle={{ fontSize: 13, lineHeight: 19 }}
-                                />
-                              </View>
-                            ) : null}
-
-                            {/* Parameter Breakdown */}
-                            {paramsList.length > 0 && (
-                              <View style={styles.rpParamsSection}>
-                                <Text style={styles.rpParamHeading}>Evaluation Breakdown</Text>
-                                {paramsList.map((param, idx) => (
-                                  <View key={idx} style={styles.rpParamRow}>
-                                    <View style={styles.rpParamHeader}>
-                                      <Text style={styles.rpParamName}>{param.name}</Text>
-                                      <Text style={styles.rpParamScore}>{param.score}%</Text>
-                                    </View>
-                                    <View style={styles.rpProgressTrack}>
-                                      <View
-                                        style={[
-                                          styles.rpProgressBar,
-                                          { width: `${Math.min(param.score, 100)}%` },
-                                        ]}
-                                      />
-                                    </View>
-                                    {param.feedback ? (
-                                      <View style={{ marginTop: 4 }}>
-                                        <BulletLinesText
-                                          text={param.feedback}
-                                          textColor="#64748B"
-                                          bulletColor="#4F46E5"
-                                          textStyle={{ fontSize: 12, lineHeight: 18 }}
-                                        />
-                                      </View>
-                                    ) : null}
-                                  </View>
-                                ))}
-                              </View>
-                            )}
-
-                            {/* View Full Report Button */}
-                            <TouchableOpacity
-                              style={styles.rpViewReportBtn}
-                              onPress={() =>
-                                navigation.navigate(
-                                  STACK_ROUTES.ROLEPLAY_REPORT as never,
-                                  { session } as never
-                                )
-                              }
-                              activeOpacity={0.8}
-                            >
-                              <Text style={styles.rpViewReportBtnText}>View Assessment Report</Text>
-                              <MaterialCommunityIcons name="arrow-right" size={16} color="#4F46E5" />
-                            </TouchableOpacity>
-                          </View>
-                        )}
-                      </TouchableOpacity>
-                    );
-                  })}
-                </>
-              )}
-            </ScrollView>
+          <RoleplayReportsTab
+            sessions={roleplaySessions}
+            loading={roleplayLoading}
+            refreshing={roleplayRefreshing}
+            onRefresh={onRoleplayRefresh}
+            highlightSessionId={deepLinkSessionId}
+            onOpenReport={(session) =>
+              navigation.navigate(STACK_ROUTES.ROLEPLAY_REPORT as never, { session } as never)
+            }
+            onStart={() => navigation.navigate(STACK_ROUTES.ROLEPLAY as never)}
+          />
           ) : (
             <ScrollView
               contentContainerStyle={styles.styleContent}

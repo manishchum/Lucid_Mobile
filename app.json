@@ -21,7 +21,8 @@
           "audio"
         ],
         "NSSpeechRecognitionUsageDescription": "Allow LucidX to recognize your speech.",
-        "NSMicrophoneUsageDescription": "Allow LucidX to access your microphone for speech recognition."
+        "NSMicrophoneUsageDescription": "LucidX uses your microphone so the AI roleplay partner can hear you and score your practice conversation.",
+        "NSCameraUsageDescription": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent."
       }
     },
     "android": {
@@ -75,7 +76,13 @@
       "expo-sharing",
       "expo-status-bar",
       "expo-splash-screen",
-      "expo-audio"
+      "expo-audio",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent."
+        }
+      ]
     ],
     "extra": {
       "eas": {

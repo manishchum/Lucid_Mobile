@@ -26,6 +26,15 @@ export interface Scenario {
   cutoffScore?: number;
 }
 
+export interface RoleplayMetrics {
+  user_talk_percent?: number;
+  ai_talk_percent?: number;
+  user_word_count?: number;
+  ai_word_count?: number;
+  words_per_minute?: number;
+  duration_seconds?: number;
+}
+
 export interface RoleplayAssessment {
   id: string;
   overall_score: number;
@@ -33,6 +42,7 @@ export interface RoleplayAssessment {
   parameters: any;
   recommendations: string[];
   created_at: string;
+  metrics?: RoleplayMetrics | null;
 }
 
 export interface RoleplaySession {
@@ -174,21 +184,26 @@ export async function finishRoleplaySession(
   sessionId: string,
   transcript: Array<{ role: string; text: string }>,
   durationSeconds?: number
-): Promise<{ session: any; assessment: RoleplayAssessment } | null> {
+): Promise<{ session: any; assessment: RoleplayAssessment }> {
+  // Throws on failure so the caller can offer a retry instead of showing a fake report.
   try {
     const url = `${API_BASE_URL}/roleplay/finish`;
-    return await apiFetch(url, {
+    const result = await apiFetch<{ session: any; assessment: RoleplayAssessment }>(url, {
       method: "POST",
       timeoutMs: 60_000,
       body: JSON.stringify({
         session_id: sessionId,
-        conversation_transcript: transcript,
+        // The backend's FinishSessionRequest field is `messages`. Any other name made it drop the
+        // transcript and score from whatever the DB held (often nothing yet -> a zero score).
+        messages: transcript,
         duration_seconds: durationSeconds || 0,
       }),
     });
+    if (!result) throw new Error("Empty response from /roleplay/finish");
+    return result;
   } catch (e) {
     logger.error("[RoleplayAPI] Error finishing session:", e);
-    return null;
+    throw e;
   }
 }
 
