@@ -158,7 +158,7 @@ export function useModuleTranslation(
 
       setIsTranslating(true);
       try {
-        const cacheKey = `lucid_module_unified_trans_v4_${moduleId}_${targetLang}`;
+        const cacheKey = `lucid_module_unified_trans_v6_${moduleId}_${targetLang}`;
         const cached = await AsyncStorage.getItem(cacheKey);
 
         if (cached && isCurrent) {
@@ -178,7 +178,13 @@ export function useModuleTranslation(
           sec.subHeadings.forEach((sub) => {
             if (sub.title) stringsToTranslate.push(sub.title);
             sub.blocks.forEach((block) => {
-              if (block.type === "paragraph" || block.type === "blockquote" || block.type === "figcaption") {
+              if (
+                block.type === "paragraph" ||
+                block.type === "blockquote" ||
+                block.type === "figcaption" ||
+                block.type === "heading" ||
+                block.type === "callout"
+              ) {
                 if (block.text) stringsToTranslate.push(block.text);
               } else if (block.type === "ul" || block.type === "ol") {
                 block.items.forEach((item) => {
@@ -232,11 +238,23 @@ export function useModuleTranslation(
 
         // 4. Construct translated sections
         const translateBlock = (block: ContentBlock): ContentBlock => {
-          if (block.type === "paragraph" || block.type === "blockquote" || block.type === "figcaption") {
+          if (
+            block.type === "paragraph" ||
+            block.type === "blockquote" ||
+            block.type === "heading" ||
+            block.type === "callout"
+          ) {
+            return { ...block, text: lookup(block.text), runs: undefined };
+          }
+          if (block.type === "figcaption") {
             return { ...block, text: lookup(block.text) };
           }
           if (block.type === "ul" || block.type === "ol") {
-            return { ...block, items: block.items.map((item) => lookup(item)) };
+            return {
+              ...block,
+              items: block.items.map((item) => lookup(item)),
+              itemRuns: undefined,
+            };
           }
           if (block.type === "table") {
             return {

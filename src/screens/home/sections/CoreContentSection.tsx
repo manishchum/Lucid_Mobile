@@ -11,6 +11,7 @@ import {
   Image,
   Modal,
   Linking,
+  Platform,
 } from "react-native";
 import { WebView } from "react-native-webview";
 import {
@@ -33,7 +34,9 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import {
   parseHtmlContent,
   resolveMediaSource,
+  type CalloutVariant,
   type ContentBlock,
+  type InlineRun,
   type MediaItem,
   type ParsedSection,
   type SubHeading,
@@ -361,30 +364,58 @@ function ZoomableImageModal({
 
 const imageAspectRatioCache = new Map<string, number>();
 
+function normalizeImageUri(uri: string): string {
+  if (!uri || uri.startsWith("data:")) return uri;
+  try {
+    // Percent-encode spaces / unsafe characters exactly once (browsers do this
+    // silently, React Native's native loaders do not).
+    return encodeURI(decodeURI(uri));
+  } catch {
+    return uri;
+  }
+}
+
+const MAX_IMAGE_RETRIES = 2;
+
 function MediaImageView({ media }: { media: MediaItem }) {
   const resolved = useMemo(() => resolveMediaSource(media.src, "image"), [media.src]);
-  const imageUri = resolved.url || media.src;
-  const [aspectRatio, setAspectRatio] = useState<number>(
-    () => (imageUri ? imageAspectRatioCache.get(imageUri) : undefined) ?? 16 / 9,
+  const baseUri = useMemo(
+    () => normalizeImageUri(resolved.url || media.src),
+    [resolved.url, media.src],
   );
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  // Retries bypass any cached failure by changing the URL's query string
+  const imageUri = useMemo(() => {
+    if (!baseUri || attempt === 0 || baseUri.startsWith("data:")) return baseUri;
+    return `${baseUri}${baseUri.includes("?") ? "&" : "?"}retry=${attempt}`;
+  }, [baseUri, attempt]);
+
+  const [aspectRatio, setAspectRatio] = useState<number>(
+    () => (baseUri ? imageAspectRatioCache.get(baseUri) : undefined) ?? 16 / 9,
+  );
+  const [status, setStatus] = useState<"loading" | "loaded" | "failed">("loading");
   const [zoomVisible, setZoomVisible] = useState(false);
 
+  // New image → start over
   useEffect(() => {
-    setLoadFailed(false);
-    if (!imageUri) return;
-    const cachedRatio = imageAspectRatioCache.get(imageUri);
+    setAttempt(0);
+    setStatus("loading");
+  }, [baseUri]);
+
+  useEffect(() => {
+    if (!baseUri) return;
+    const cachedRatio = imageAspectRatioCache.get(baseUri);
     if (cachedRatio) {
       setAspectRatio(cachedRatio);
       return;
     }
     let active = true;
     Image.getSize(
-      imageUri,
+      baseUri,
       (width, height) => {
         if (active && width > 0 && height > 0) {
           const ratio = Math.max(0.5, Math.min(2.5, width / height));
-          imageAspectRatioCache.set(imageUri, ratio);
+          imageAspectRatioCache.set(baseUri, ratio);
           setAspectRatio(ratio);
         }
       },
@@ -395,7 +426,24 @@ function MediaImageView({ media }: { media: MediaItem }) {
     return () => {
       active = false;
     };
-  }, [imageUri]);
+  }, [baseUri]);
+
+  const handleError = (e?: { nativeEvent?: { error?: string } }) => {
+    if (__DEV__) {
+      console.log(
+        "[MediaImage] FAILED",
+        `(attempt ${attempt + 1})`,
+        imageUri,
+        e?.nativeEvent?.error ?? "",
+      );
+    }
+    if (attempt < MAX_IMAGE_RETRIES) {
+      // Transient network / decoder hiccups are common on mobile: retry quietly
+      setTimeout(() => setAttempt((n) => n + 1), 800 * (attempt + 1));
+    } else {
+      setStatus("failed");
+    }
+  };
 
   const displayTitle =
     media.title && !/^\d+$/.test(media.title.trim()) ? media.title.trim() : "";
@@ -404,32 +452,63 @@ function MediaImageView({ media }: { media: MediaItem }) {
       ? media.description.trim()
       : "";
 
+  const imageHeight = Math.min(
+    360,
+    Math.max(120, Math.round((SCREEN_WIDTH - 92) / aspectRatio)),
+  );
+
   return (
     <View style={styles.mediaWrapper}>
-      {loadFailed ? (
-        <TouchableOpacity
-          onPress={() => imageUri && Linking.openURL(imageUri).catch(() => {})}
-          style={styles.imageFallback}
-          activeOpacity={0.7}
-        >
+      {status === "failed" ? (
+        <View style={styles.imageFallback}>
           <MaterialCommunityIcons name="image-broken-variant" size={28} color="#94a3b8" />
-          <Text style={styles.imageFallbackText}>Tap to open image</Text>
-        </TouchableOpacity>
+          <Text style={styles.imageFallbackText}>Image couldn't load</Text>
+          <View style={{ flexDirection: "row", gap: 16, marginTop: 6 }}>
+            <TouchableOpacity
+              onPress={() => {
+                setStatus("loading");
+                setAttempt((n) => n + 1);
+              }}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.externalLinkText}>Retry</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => baseUri && Linking.openURL(baseUri).catch(() => {})}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.externalLinkText}>Open</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
       ) : (
         <TouchableOpacity
           onPress={() => setZoomVisible(true)}
           activeOpacity={0.9}
-          style={styles.mediaImageContainer}
+          style={[styles.mediaImageContainer, { height: imageHeight }]}
         >
           <Image
+            key={imageUri}
             source={{ uri: imageUri }}
-            style={[styles.mediaImage, { aspectRatio }]}
+            style={[styles.mediaImage, { height: imageHeight }]}
             resizeMode="contain"
-            onError={() => setLoadFailed(true)}
+            resizeMethod="resize"
+            onLoad={() => {
+              if (__DEV__) console.log("[MediaImage] loaded", imageUri);
+              setStatus("loaded");
+            }}
+            onError={handleError}
           />
-          <View style={styles.zoomHintBadge}>
-            <MaterialCommunityIcons name="magnify-plus-outline" size={14} color="#334155" />
-          </View>
+          {status === "loading" && (
+            <View style={styles.imageLoadingOverlay} pointerEvents="none">
+              <ActivityIndicator size="small" color="#94a3b8" />
+            </View>
+          )}
+          {status === "loaded" && (
+            <View style={styles.zoomHintBadge}>
+              <MaterialCommunityIcons name="magnify-plus-outline" size={14} color="#334155" />
+            </View>
+          )}
         </TouchableOpacity>
       )}
 
@@ -440,7 +519,7 @@ function MediaImageView({ media }: { media: MediaItem }) {
 
       <ZoomableImageModal
         visible={zoomVisible}
-        imageUri={imageUri}
+        imageUri={baseUri}
         title={displayTitle}
         description={displayDesc}
         onClose={() => setZoomVisible(false)}
@@ -755,7 +834,38 @@ async function translateAllSectionsBatch(
   });
 }
 
-function renderFormattedText(text: string, textStyle: any) {
+function renderFormattedText(
+  text: string,
+  textStyle: any,
+  runs?: InlineRun[],
+) {
+  if (runs && runs.length > 0) {
+    return (
+      <Text style={textStyle}>
+        {runs.map((run, idx) => {
+          const runStyle: any[] = [];
+          if (run.bold) runStyle.push(styles.inlineBold);
+          if (run.italic) runStyle.push(styles.inlineItalic);
+          if (run.code) runStyle.push(styles.inlineCode);
+          if (run.href) runStyle.push(styles.inlineLink);
+          return (
+            <Text
+              key={idx}
+              style={runStyle.length > 0 ? runStyle : undefined}
+              onPress={
+                run.href
+                  ? () => Linking.openURL(run.href!).catch(() => {})
+                  : undefined
+              }
+            >
+              {run.text}
+            </Text>
+          );
+        })}
+      </Text>
+    );
+  }
+
   const colonIndex = text.indexOf(":");
   if (colonIndex > 0 && colonIndex < 40) {
     const boldPart = text.substring(0, colonIndex + 1);
@@ -772,6 +882,8 @@ function renderFormattedText(text: string, textStyle: any) {
 
 // ─── Media embed renderer (video / audio / image) ─────────────────────────────
 
+let activeAudioSession: { id: string; pause: () => void } | null = null;
+
 function MediaEmbedView({ media }: { media: MediaItem }) {
   const soundRef = useRef<AudioPlayer | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -781,11 +893,14 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
 
   useEffect(() => {
     return () => {
+      if (activeAudioSession?.id === media.id) {
+        activeAudioSession = null;
+      }
       try {
         soundRef.current?.remove();
       } catch {}
     };
-  }, []);
+  }, [media.id]);
 
   const formatTime = (ms: number) => {
     const totalSec = Math.floor(ms / 1000);
@@ -794,12 +909,21 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
     return `${min}:${sec < 10 ? "0" : ""}${sec}`;
   };
 
+  const resolvedAudio = useMemo(
+    () => (media.type === "audio" ? resolveMediaSource(media.src, "audio") : null),
+    [media.src, media.type],
+  );
+
   const toggleAudioPlayback = async () => {
+    const audioUri = resolvedAudio?.url || media.src;
     try {
       if (!soundRef.current) {
+        if (activeAudioSession && activeAudioSession.id !== media.id) {
+          activeAudioSession.pause();
+        }
         setIsLoadingAudio(true);
         await setAudioModeAsync({ playsInSilentMode: true });
-        const player = createAudioPlayer({ uri: media.src });
+        const player = createAudioPlayer({ uri: audioUri });
         soundRef.current = player;
 
         player.addListener("playbackStatusUpdate", (status) => {
@@ -812,6 +936,14 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
           }
         });
 
+        activeAudioSession = {
+          id: media.id,
+          pause: () => {
+            try {
+              player.pause();
+            } catch {}
+          },
+        };
         player.play();
         setIsPlaying(true);
         setIsLoadingAudio(false);
@@ -820,7 +952,21 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
 
       if (isPlaying) {
         soundRef.current.pause();
+        if (activeAudioSession?.id === media.id) {
+          activeAudioSession = null;
+        }
       } else {
+        if (activeAudioSession && activeAudioSession.id !== media.id) {
+          activeAudioSession.pause();
+        }
+        activeAudioSession = {
+          id: media.id,
+          pause: () => {
+            try {
+              soundRef.current?.pause();
+            } catch {}
+          },
+        };
         soundRef.current.play();
       }
     } catch (err) {
@@ -859,8 +1005,37 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
   }
 
   // audio
-  const resolvedAudio = resolveMediaSource(media.src, "audio");
-  if (resolvedAudio.kind === "google-drive" || resolvedAudio.kind === "link") {
+  if (resolvedAudio?.kind === "google-drive") {
+    const embedUrl = resolvedAudio.embedUrl || resolvedAudio.url;
+    return (
+      <View style={styles.mediaWrapper}>
+        <View style={styles.audioWebViewContainer}>
+          <WebView
+            source={{ uri: embedUrl }}
+            style={styles.mediaWebView}
+            javaScriptEnabled
+            domStorageEnabled
+            mediaPlaybackRequiresUserAction
+            nestedScrollEnabled
+          />
+        </View>
+        {!!media.title && <Text style={styles.mediaTitle}>{media.title}</Text>}
+        {!!media.description && (
+          <Text style={styles.mediaDescription}>{media.description}</Text>
+        )}
+        <TouchableOpacity
+          onPress={() => Linking.openURL(resolvedAudio.url).catch(() => {})}
+          style={styles.externalLinkRow}
+          activeOpacity={0.7}
+        >
+          <MaterialCommunityIcons name="open-in-new" size={14} color="#6366f1" />
+          <Text style={styles.externalLinkText}>Open in Google Drive</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  if (resolvedAudio?.kind === "link") {
     return (
       <View style={styles.mediaWrapper}>
         <TouchableOpacity
@@ -1097,6 +1272,16 @@ function PlaybookTable({ table }: { table: TableData }) {
 
 // ─── Sub-section renderer ─────────────────────────────────────────────────────
 
+const CALLOUT_THEMES: Record<
+  CalloutVariant,
+  { bg: string; border: string; text: string; icon: string }
+> = {
+  info: { bg: "#eff6ff", border: "#3b82f6", text: "#1e3a8a", icon: "information-outline" },
+  warning: { bg: "#fefce8", border: "#eab308", text: "#713f12", icon: "alert-outline" },
+  tip: { bg: "#f0fdf4", border: "#22c55e", text: "#14532d", icon: "lightbulb-on-outline" },
+  definition: { bg: "#faf5ff", border: "#a855f7", text: "#581c87", icon: "book-open-outline" },
+};
+
 function SubSection({ sub }: { sub: SubHeading }) {
   const blocks: ContentBlock[] = useMemo(() => {
     if (sub.blocks && sub.blocks.length > 0) {
@@ -1129,20 +1314,52 @@ function SubSection({ sub }: { sub: SubHeading }) {
               </View>
             );
 
+          case "heading": {
+            const headingStyle =
+              block.level === 1
+                ? styles.h1Inline
+                : block.level === 2
+                  ? styles.h2Inline
+                  : block.level === 3
+                    ? styles.h3
+                    : styles.h4;
+            return (
+              <View key={`h-${idx}`}>
+                {renderFormattedText(block.text, headingStyle, block.runs)}
+              </View>
+            );
+          }
+
           case "paragraph":
             return (
-              <Text key={`p-${idx}`} style={styles.para}>
-                {block.text}
-              </Text>
+              <View key={`p-${idx}`}>
+                {block.runs && block.runs.length > 0 ? (
+                  renderFormattedText(block.text, styles.para, block.runs)
+                ) : (
+                  <Text style={styles.para}>{block.text}</Text>
+                )}
+              </View>
             );
 
           case "ul":
             return (
               <View key={`ul-${idx}`} style={styles.listBlock}>
                 {block.items.map((item, i) => (
-                  <View key={`ul-${idx}-${i}`} style={styles.listRow}>
-                    <Text style={styles.bullet}>•</Text>
-                    {renderFormattedText(item, styles.listText)}
+                  <View
+                    key={`ul-${idx}-${i}`}
+                    style={[
+                      styles.listRow,
+                      { marginLeft: (block.itemDepths?.[i] ?? 0) * 18 },
+                    ]}
+                  >
+                    <Text style={styles.bullet}>
+                      {(block.itemDepths?.[i] ?? 0) > 0 ? "◦" : "•"}
+                    </Text>
+                    {renderFormattedText(
+                      item,
+                      styles.listText,
+                      block.itemRuns?.[i],
+                    )}
                   </View>
                 ))}
               </View>
@@ -1152,11 +1369,23 @@ function SubSection({ sub }: { sub: SubHeading }) {
             return (
               <View key={`ol-${idx}`} style={styles.listBlock}>
                 {block.items.map((item, i) => (
-                  <View key={`ol-${idx}-${i}`} style={styles.listRow}>
+                  <View
+                    key={`ol-${idx}-${i}`}
+                    style={[
+                      styles.listRow,
+                      { marginLeft: (block.itemDepths?.[i] ?? 0) * 18 },
+                    ]}
+                  >
                     <View style={styles.stepBadge}>
-                      <Text style={styles.stepBadgeText}>{i + 1}</Text>
+                      <Text style={styles.stepBadgeText}>
+                        {block.itemNumbers?.[i] ?? i + 1}
+                      </Text>
                     </View>
-                    {renderFormattedText(item, styles.listText)}
+                    {renderFormattedText(
+                      item,
+                      styles.listText,
+                      block.itemRuns?.[i],
+                    )}
                   </View>
                 ))}
               </View>
@@ -1167,6 +1396,44 @@ function SubSection({ sub }: { sub: SubHeading }) {
               <PlaybookTable key={`tbl-${idx}`} table={block.table} />
             ) : null;
 
+          case "callout": {
+            const theme = CALLOUT_THEMES[block.variant] ?? CALLOUT_THEMES.info;
+            return (
+              <View
+                key={`co-${idx}`}
+                style={[
+                  styles.calloutBox,
+                  { backgroundColor: theme.bg, borderLeftColor: theme.border },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name={theme.icon as any}
+                  size={16}
+                  color={theme.border}
+                  style={{ marginBottom: 6 }}
+                />
+                {renderFormattedText(
+                  block.text,
+                  [styles.calloutText, { color: theme.text }],
+                  block.runs,
+                )}
+              </View>
+            );
+          }
+
+          case "code":
+            return (
+              <ScrollView
+                key={`code-${idx}`}
+                horizontal
+                showsHorizontalScrollIndicator
+                style={styles.codeBlock}
+                nestedScrollEnabled
+              >
+                <Text style={styles.codeBlockText}>{block.text}</Text>
+              </ScrollView>
+            );
+
           case "blockquote":
             return (
               <View key={`bq-${idx}`} style={styles.blockquote}>
@@ -1176,7 +1443,11 @@ function SubSection({ sub }: { sub: SubHeading }) {
                   color="#6366f1"
                   style={{ marginBottom: 6 }}
                 />
-                <Text style={styles.blockquoteText}>{block.text}</Text>
+                {renderFormattedText(
+                  block.text,
+                  styles.blockquoteText,
+                  block.runs,
+                )}
               </View>
             );
 
@@ -1486,6 +1757,16 @@ const styles = StyleSheet.create({
     width: "100%",
     maxHeight: 360,
     borderRadius: 8,
+  },
+  imageLoadingOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#f1f5f9",
   },
   zoomHintBadge: {
     position: "absolute",
@@ -1893,5 +2174,80 @@ const styles = StyleSheet.create({
     textAlign: "center",
     fontStyle: "italic",
     marginTop: 4,
+  },
+
+  // ── Inline Rich Text & Extra Blocks ───────────────────────────────────────
+  inlineBold: {
+    fontWeight: "700",
+    color: "#0f172a",
+  },
+  inlineItalic: {
+    fontStyle: "italic",
+    color: "#334155",
+  },
+  inlineCode: {
+    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+    fontSize: 12.5,
+    backgroundColor: "#f1f5f9",
+    color: "#b91c1c",
+  },
+  inlineLink: {
+    color: "#4f46e5",
+    textDecorationLine: "underline",
+  },
+  h1Inline: {
+    fontSize: 19,
+    fontWeight: "800",
+    color: "#0f172a",
+    marginTop: 8,
+    marginBottom: 8,
+    lineHeight: 26,
+  },
+  h2Inline: {
+    fontSize: 17,
+    fontWeight: "800",
+    color: "#1e293b",
+    marginTop: 8,
+    marginBottom: 8,
+    lineHeight: 24,
+  },
+  h4: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#334155",
+    marginTop: 6,
+    marginBottom: 6,
+    lineHeight: 20,
+  },
+  calloutBox: {
+    borderLeftWidth: 4,
+    borderRadius: 8,
+    padding: 13,
+    marginVertical: 8,
+  },
+  calloutText: {
+    fontSize: 13.5,
+    lineHeight: 20,
+  },
+  codeBlock: {
+    backgroundColor: "#f8fafc",
+    borderWidth: 1,
+    borderColor: "#cbd5e1",
+    borderRadius: 8,
+    padding: 12,
+    marginVertical: 8,
+  },
+  codeBlockText: {
+    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+    fontSize: 12.5,
+    color: "#1e293b",
+    lineHeight: 18,
+  },
+  audioWebViewContainer: {
+    width: "100%",
+    height: 150,
+    borderRadius: 8,
+    overflow: "hidden",
+    backgroundColor: "#0f172a",
   },
 });
