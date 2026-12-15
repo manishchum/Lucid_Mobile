@@ -248,30 +248,42 @@ export const useGetProcessedModules = (
 
 // ==================== PROCESSED MODULE BY ID HOOK ====================
 export const memoryProcessedModuleCache = new Map<string, any>();
+const inFlightPrefetches = new Map<string, Promise<void>>();
 
-export const prefetchProcessedModule = async (
+export const prefetchProcessedModule = (
   processedModuleId: string,
   userId: string,
 ): Promise<void> => {
-  if (!processedModuleId || !userId) return;
-  if (memoryProcessedModuleCache.has(processedModuleId)) return;
-  try {
-    const cacheKey = `@processed_module_${processedModuleId}`;
-    const cachedJson = await AsyncStorage.getItem(cacheKey);
-    if (cachedJson) {
-      const data = JSON.parse(cachedJson);
-      memoryProcessedModuleCache.set(processedModuleId, data);
-      return;
+  if (!processedModuleId || !userId) return Promise.resolve();
+  if (memoryProcessedModuleCache.has(processedModuleId)) return Promise.resolve();
+
+  const existing = inFlightPrefetches.get(processedModuleId);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const cacheKey = `@processed_module_${processedModuleId}`;
+      const cachedJson = await AsyncStorage.getItem(cacheKey);
+      if (cachedJson) {
+        const data = JSON.parse(cachedJson);
+        memoryProcessedModuleCache.set(processedModuleId, data);
+        return;
+      }
+      const response = await getProcessedModuleById(processedModuleId, userId);
+      const data = response?.data ?? null;
+      if (data) {
+        memoryProcessedModuleCache.set(processedModuleId, data);
+        await AsyncStorage.setItem(cacheKey, JSON.stringify(data));
+      }
+    } catch (err) {
+      logger.debug("[prefetchProcessedModule] background prefetch error:", err);
+    } finally {
+      inFlightPrefetches.delete(processedModuleId);
     }
-    const response = await getProcessedModuleById(processedModuleId, userId);
-    const data = response?.data ?? null;
-    if (data) {
-      memoryProcessedModuleCache.set(processedModuleId, data);
-      await AsyncStorage.setItem(cacheKey, JSON.stringify(data));
-    }
-  } catch (err) {
-    logger.debug("[prefetchProcessedModule] background prefetch error:", err);
-  }
+  })();
+
+  inFlightPrefetches.set(processedModuleId, task);
+  return task;
 };
 
 interface UseGetProcessedModuleByIdReturn {
@@ -285,28 +297,39 @@ export const useGetProcessedModuleById = (
   processedModuleId: string | null,
   userId: string | null,
 ): UseGetProcessedModuleByIdReturn => {
-  const [module, setModule] = useState<any | null>(() => {
-    if (!processedModuleId) return null;
-    return memoryProcessedModuleCache.get(processedModuleId) ?? null;
-  });
+  const [moduleState, setModuleState] = useState<{
+    id: string | null;
+    data: any | null;
+  }>(() => ({
+    id: processedModuleId,
+    data: processedModuleId
+      ? (memoryProcessedModuleCache.get(processedModuleId) ?? null)
+      : null,
+  }));
   const [isLoading, setIsLoading] = useState<boolean>(() => {
     if (!processedModuleId || !userId) return false;
     return !memoryProcessedModuleCache.has(processedModuleId);
   });
   const [error, setError] = useState<Error | null>(null);
 
-  const fetchModuleData = async (showSpinner: boolean) => {
-    if (!processedModuleId || !userId) return;
-    if (showSpinner) setIsLoading(true);
-    setError(null);
+  const fetchModuleData = async (
+    showSpinner: boolean,
+    targetId: string | null = processedModuleId,
+    isCancelled?: () => boolean,
+  ) => {
+    if (!targetId || !userId) return;
+    if (showSpinner && !isCancelled?.()) setIsLoading(true);
+    if (!isCancelled?.()) setError(null);
     try {
-      const response = await getProcessedModuleById(processedModuleId, userId);
+      const response = await getProcessedModuleById(targetId, userId);
       const data = response?.data ?? null;
       if (!data) throw new Error("API returned empty data field");
-      memoryProcessedModuleCache.set(processedModuleId, data);
-      setModule(data);
+      memoryProcessedModuleCache.set(targetId, data);
+      if (!isCancelled?.()) {
+        setModuleState({ id: targetId, data });
+      }
 
-      const cacheKey = `@processed_module_${processedModuleId}`;
+      const cacheKey = `@processed_module_${targetId}`;
       await AsyncStorage.setItem(cacheKey, JSON.stringify(data));
       return data;
     } catch (err) {
@@ -317,27 +340,35 @@ export const useGetProcessedModuleById = (
       logger.error("[Hook] fetchModuleData error:", error.message);
       throw error;
     } finally {
-      if (showSpinner) setIsLoading(false);
+      if (showSpinner && !isCancelled?.()) setIsLoading(false);
     }
   };
 
   useEffect(() => {
+    let cancelled = false;
+    const isCancelled = () => cancelled;
+
     const loadAndFetch = async () => {
       if (!processedModuleId || !userId) {
-        setModule(null);
+        setModuleState({ id: null, data: null });
+        setIsLoading(false);
         return;
       }
 
       // If already in memory cache, keep loading false and do a silent background revalidation
       if (memoryProcessedModuleCache.has(processedModuleId)) {
-        setModule(memoryProcessedModuleCache.get(processedModuleId));
+        setModuleState({
+          id: processedModuleId,
+          data: memoryProcessedModuleCache.get(processedModuleId),
+        });
         setIsLoading(false);
         try {
-          await fetchModuleData(false);
+          await fetchModuleData(false, processedModuleId, isCancelled);
         } catch {}
         return;
       }
 
+      setModuleState({ id: processedModuleId, data: null });
       setIsLoading(true);
       setError(null);
 
@@ -347,10 +378,10 @@ export const useGetProcessedModuleById = (
       try {
         const cacheKey = `@processed_module_${processedModuleId}`;
         const cachedJson = await AsyncStorage.getItem(cacheKey);
-        if (cachedJson) {
+        if (cachedJson && !cancelled) {
           const cachedData = JSON.parse(cachedJson);
           memoryProcessedModuleCache.set(processedModuleId, cachedData);
-          setModule(cachedData);
+          setModuleState({ id: processedModuleId, data: cachedData });
           logger.debug(
             "[Hook] ✅ Loaded processed module from cache:",
             processedModuleId,
@@ -364,9 +395,9 @@ export const useGetProcessedModuleById = (
 
       // 2. Fetch fresh data from network
       try {
-        await fetchModuleData(!hasCache);
+        await fetchModuleData(!hasCache, processedModuleId, isCancelled);
       } catch (err) {
-        if (!hasCache) {
+        if (!hasCache && !cancelled) {
           setError(
             err instanceof Error
               ? err
@@ -377,14 +408,30 @@ export const useGetProcessedModuleById = (
     };
 
     loadAndFetch();
+
+    return () => {
+      cancelled = true;
+    };
   }, [processedModuleId, userId]);
 
+  const cachedInMemory = processedModuleId
+    ? (memoryProcessedModuleCache.get(processedModuleId) ?? null)
+    : null;
+  const effectiveModule =
+    processedModuleId && moduleState.id === processedModuleId
+      ? moduleState.data
+      : cachedInMemory;
+  const effectiveLoading =
+    Boolean(processedModuleId && userId) &&
+    !effectiveModule &&
+    (isLoading || moduleState.id !== processedModuleId);
+
   return {
-    module,
-    isLoading,
-    error,
+    module: effectiveModule,
+    isLoading: effectiveLoading,
+    error: moduleState.id === processedModuleId ? error : null,
     refetch: async () => {
-      await fetchModuleData(true);
+      await fetchModuleData(true, processedModuleId);
     },
   };
 };

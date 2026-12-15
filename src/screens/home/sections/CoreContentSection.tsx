@@ -10,7 +10,19 @@ import {
   Alert,
   Image,
   Modal,
+  Linking,
 } from "react-native";
+import { WebView } from "react-native-webview";
+import {
+  Gesture,
+  GestureDetector,
+  GestureHandlerRootView,
+} from "react-native-gesture-handler";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { createAudioPlayer, setAudioModeAsync, AudioPlayer } from "expo-audio";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -18,120 +30,103 @@ import { simplifyHindiText } from "./HindiSimplifier";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTenant } from "../../../contex/TenantContext";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import {
+  parseHtmlContent,
+  resolveMediaSource,
+  type ContentBlock,
+  type MediaItem,
+  type ParsedSection,
+  type SubHeading,
+  type TableData,
+} from "../../../utils/playbookParser";
 
 const SCREEN_WIDTH = Dimensions.get("window").width;
+const SCREEN_HEIGHT = Dimensions.get("window").height;
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-interface MediaItem {
-  id: string;
-  type: "video" | "audio" | "image";
-  src: string;
-  title: string;
-  description: string;
-}
-
-interface ParsedSection {
-  id: string;
-  heading: string;
-  displayLabel: string; // what shows on the tab
-  sectionClass: string;
-  subHeadings: Array<{
-    title: string;
-    paragraphs: string[];
-    listItems: string[];
-    orderedItems: string[];
-    tableData: { headers: string[]; rows: string[][] } | null;
-    blockquote: string | null;
-    figcaption: string | null;
-    media: MediaItem[];
-  }>;
-  rawBullets: string[]; // top-level <ol> items (objectives, summary, activity)
-}
-
-// ─── Utility helpers ──────────────────────────────────────────────────────────
-
-function stripTags(html: string): string {
-  return html
-    .replace(/<strong[^>]*>/gi, "")
-    .replace(/<\/strong>/gi, "")
-    .replace(/<em[^>]*>/gi, "")
-    .replace(/<\/em>/gi, "")
-    .replace(/<b[^>]*>/gi, "")
-    .replace(/<\/b>/gi, "")
-    .replace(/<i[^>]*>/gi, "")
-    .replace(/<\/i>/gi, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&deg;/g, "°")
-    .replace(/&#8211;/g, "–")
-    .replace(/&#8212;/g, "—")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function parseMediaEmbeds(html: string): MediaItem[] {
-  const media: MediaItem[] = [];
-  if (!html) return media;
-
-  // Matches the opening <figure ... data-media-type="..." ...> tag emitted
-  // by the module editor for video/audio/image embeds.
-  const figureRegex = /<figure([^>]*data-media-type=[^>]*)>/gi;
-  const figureMatches = [...html.matchAll(figureRegex)];
-
-  figureMatches.forEach((match, idx) => {
-    const attrs = match[1] ?? "";
-
-    const getAttr = (name: string): string => {
-      const m = attrs.match(new RegExp(`data-${name}="([^"]*)"`, "i"));
-      return m ? decodeHtmlEntities(m[1]) : "";
-    };
-
-    const type = getAttr("media-type").toLowerCase();
-    const src = getAttr("media-src");
-    const title = getAttr("media-title");
-    const description = getAttr("media-description");
-    const id = getAttr("media-id") || `media-${idx}`;
-
-    if (!src) return;
-    if (type === "video" || type === "audio" || type === "image") {
-      media.push({ id, type, src, title, description });
-    }
-  });
-
-  return media;
-}
-
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
-}
-
-function parseTable(tableHtml: string): {
-  headers: string[];
-  rows: string[][];
-} {
-  const headers: string[] = [];
-  const rows: string[][] = [];
-  const thMatches = tableHtml.match(/<th[^>]*>([\s\S]*?)<\/th>/gi) ?? [];
-  thMatches.forEach((th) => headers.push(stripTags(th)));
-  const trMatches = tableHtml.match(/<tr[^>]*>([\s\S]*?)<\/tr>/gi) ?? [];
-  trMatches.forEach((tr) => {
-    const cells = tr.match(/<td[^>]*>([\s\S]*?)<\/td>/gi) ?? [];
-    if (cells.length > 0) rows.push(cells.map((td) => stripTags(td)));
-  });
-  return { headers, rows };
-}
+// ─── Media Players ────────────────────────────────────────────────────────────
 
 function MediaVideoPlayer({
+  src,
+  title,
+  description,
+  onPlayingChange,
+}: {
+  src: string;
+  title?: string;
+  description?: string;
+  onPlayingChange: (playing: boolean) => void;
+}) {
+  const resolved = useMemo(() => resolveMediaSource(src, "video"), [src]);
+
+  if (resolved.kind === "youtube" || resolved.kind === "google-drive") {
+    const embedUrl = resolved.embedUrl || resolved.url;
+    return (
+      <View style={styles.mediaWrapper}>
+        <View style={styles.mediaWebViewContainer}>
+          <WebView
+            source={{ uri: embedUrl }}
+            style={styles.mediaWebView}
+            allowsFullscreenVideo
+            allowsInlineMediaPlayback
+            javaScriptEnabled
+            domStorageEnabled
+            mediaPlaybackRequiresUserAction
+            nestedScrollEnabled
+          />
+        </View>
+        {!!title && <Text style={styles.mediaTitle}>{title}</Text>}
+        {!!description && (
+          <Text style={styles.mediaDescription}>{description}</Text>
+        )}
+        <TouchableOpacity
+          onPress={() => Linking.openURL(resolved.url).catch(() => {})}
+          style={styles.externalLinkRow}
+          activeOpacity={0.7}
+        >
+          <MaterialCommunityIcons name="open-in-new" size={14} color="#6366f1" />
+          <Text style={styles.externalLinkText}>
+            {resolved.kind === "youtube" ? "Watch on YouTube" : "Open in Google Drive"}
+          </Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  if (resolved.kind === "link" || !resolved.url) {
+    return (
+      <View style={styles.mediaWrapper}>
+        <TouchableOpacity
+          onPress={() => resolved.url && Linking.openURL(resolved.url).catch(() => {})}
+          style={styles.linkCard}
+          activeOpacity={0.7}
+        >
+          <MaterialCommunityIcons name="play-circle-outline" size={24} color="#6366f1" />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.mediaTitle} numberOfLines={2}>
+              {title || "Video Link"}
+            </Text>
+            <Text style={styles.externalLinkText}>Tap to open video</Text>
+          </View>
+          <MaterialCommunityIcons name="open-in-new" size={18} color="#64748b" />
+        </TouchableOpacity>
+        {!!description && (
+          <Text style={styles.mediaDescription}>{description}</Text>
+        )}
+      </View>
+    );
+  }
+
+  return (
+    <DirectVideoPlayer
+      src={resolved.url}
+      title={title}
+      description={description}
+      onPlayingChange={onPlayingChange}
+    />
+  );
+}
+
+function DirectVideoPlayer({
   src,
   title,
   description,
@@ -171,6 +166,289 @@ function MediaVideoPlayer({
   );
 }
 
+function ZoomableImageModal({
+  visible,
+  imageUri,
+  title,
+  description,
+  onClose,
+}: {
+  visible: boolean;
+  imageUri: string;
+  title: string;
+  description: string;
+  onClose: () => void;
+}) {
+  const scale = useSharedValue(1);
+  const savedScale = useSharedValue(1);
+  const translateX = useSharedValue(0);
+  const translateY = useSharedValue(0);
+  const savedTranslateX = useSharedValue(0);
+  const savedTranslateY = useSharedValue(0);
+
+  const resetZoom = () => {
+    scale.value = withTiming(1, { duration: 180 });
+    savedScale.value = 1;
+    translateX.value = withTiming(0, { duration: 180 });
+    translateY.value = withTiming(0, { duration: 180 });
+    savedTranslateX.value = 0;
+    savedTranslateY.value = 0;
+  };
+
+  useEffect(() => {
+    if (!visible) {
+      scale.value = 1;
+      savedScale.value = 1;
+      translateX.value = 0;
+      translateY.value = 0;
+      savedTranslateX.value = 0;
+      savedTranslateY.value = 0;
+    }
+  }, [visible, scale, savedScale, translateX, translateY, savedTranslateX, savedTranslateY]);
+
+  const pinchGesture = Gesture.Pinch()
+    .onUpdate((e) => {
+      const next = Math.max(1, Math.min(4, savedScale.value * e.scale));
+      scale.value = next;
+    })
+    .onEnd(() => {
+      if (scale.value <= 1.05) {
+        scale.value = withTiming(1);
+        savedScale.value = 1;
+        translateX.value = withTiming(0);
+        translateY.value = withTiming(0);
+        savedTranslateX.value = 0;
+        savedTranslateY.value = 0;
+      } else {
+        savedScale.value = scale.value;
+      }
+    });
+
+  const panGesture = Gesture.Pan()
+    .onUpdate((e) => {
+      if (scale.value > 1) {
+        const maxX = ((SCREEN_WIDTH - 24) * (scale.value - 1)) / 2;
+        const maxY = (SCREEN_HEIGHT * 0.72 * (scale.value - 1)) / 2;
+        translateX.value = Math.max(
+          -maxX,
+          Math.min(maxX, savedTranslateX.value + e.translationX),
+        );
+        translateY.value = Math.max(
+          -maxY,
+          Math.min(maxY, savedTranslateY.value + e.translationY),
+        );
+      }
+    })
+    .onEnd(() => {
+      savedTranslateX.value = translateX.value;
+      savedTranslateY.value = translateY.value;
+    });
+
+  const doubleTapGesture = Gesture.Tap()
+    .numberOfTaps(2)
+    .onEnd(() => {
+      if (scale.value > 1.1) {
+        scale.value = withTiming(1);
+        savedScale.value = 1;
+        translateX.value = withTiming(0);
+        translateY.value = withTiming(0);
+        savedTranslateX.value = 0;
+        savedTranslateY.value = 0;
+      } else {
+        scale.value = withTiming(2.5);
+        savedScale.value = 2.5;
+      }
+    });
+
+  const composedGesture = Gesture.Simultaneous(
+    doubleTapGesture,
+    pinchGesture,
+    panGesture,
+  );
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: translateX.value },
+      { translateY: translateY.value },
+      { scale: scale.value },
+    ],
+  }));
+
+  const stepZoom = (delta: number) => {
+    const next = Math.max(1, Math.min(4, savedScale.value + delta));
+    scale.value = withTiming(next, { duration: 180 });
+    savedScale.value = next;
+    if (next <= 1) {
+      translateX.value = withTiming(0, { duration: 180 });
+      translateY.value = withTiming(0, { duration: 180 });
+      savedTranslateX.value = 0;
+      savedTranslateY.value = 0;
+    }
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <GestureHandlerRootView style={styles.zoomModalBackdrop}>
+        <View style={styles.zoomTopBar}>
+          <View style={styles.zoomControls}>
+            <TouchableOpacity
+              style={styles.zoomControlBtn}
+              onPress={() => stepZoom(-0.75)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <MaterialCommunityIcons name="minus" size={20} color="#ffffff" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.zoomControlBtn}
+              onPress={resetZoom}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Text style={styles.zoomResetText}>1x</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.zoomControlBtn}
+              onPress={() => stepZoom(0.75)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <MaterialCommunityIcons name="plus" size={20} color="#ffffff" />
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity
+            style={styles.zoomCloseButton}
+            onPress={onClose}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          >
+            <MaterialCommunityIcons name="close" size={24} color="#ffffff" />
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.zoomStage}>
+          <GestureDetector gesture={composedGesture}>
+            <Animated.View style={styles.zoomAnimatedWrap}>
+              <Animated.Image
+                source={{ uri: imageUri }}
+                style={[
+                  {
+                    width: SCREEN_WIDTH - 24,
+                    height: SCREEN_HEIGHT * 0.72,
+                  },
+                  animatedStyle,
+                ]}
+                resizeMode="contain"
+              />
+            </Animated.View>
+          </GestureDetector>
+        </View>
+
+        {(!!title || !!description) && (
+          <View style={styles.zoomCaptionBox}>
+            {!!title && <Text style={styles.zoomCaptionTitle}>{title}</Text>}
+            {!!description && (
+              <Text style={styles.zoomCaptionDesc}>{description}</Text>
+            )}
+          </View>
+        )}
+      </GestureHandlerRootView>
+    </Modal>
+  );
+}
+
+const imageAspectRatioCache = new Map<string, number>();
+
+function MediaImageView({ media }: { media: MediaItem }) {
+  const resolved = useMemo(() => resolveMediaSource(media.src, "image"), [media.src]);
+  const imageUri = resolved.url || media.src;
+  const [aspectRatio, setAspectRatio] = useState<number>(
+    () => (imageUri ? imageAspectRatioCache.get(imageUri) : undefined) ?? 16 / 9,
+  );
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [zoomVisible, setZoomVisible] = useState(false);
+
+  useEffect(() => {
+    setLoadFailed(false);
+    if (!imageUri) return;
+    const cachedRatio = imageAspectRatioCache.get(imageUri);
+    if (cachedRatio) {
+      setAspectRatio(cachedRatio);
+      return;
+    }
+    let active = true;
+    Image.getSize(
+      imageUri,
+      (width, height) => {
+        if (active && width > 0 && height > 0) {
+          const ratio = Math.max(0.5, Math.min(2.5, width / height));
+          imageAspectRatioCache.set(imageUri, ratio);
+          setAspectRatio(ratio);
+        }
+      },
+      () => {
+        // Keep default aspect ratio if getSize fails
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [imageUri]);
+
+  const displayTitle =
+    media.title && !/^\d+$/.test(media.title.trim()) ? media.title.trim() : "";
+  const displayDesc =
+    media.description && !/^\d+$/.test(media.description.trim())
+      ? media.description.trim()
+      : "";
+
+  return (
+    <View style={styles.mediaWrapper}>
+      {loadFailed ? (
+        <TouchableOpacity
+          onPress={() => imageUri && Linking.openURL(imageUri).catch(() => {})}
+          style={styles.imageFallback}
+          activeOpacity={0.7}
+        >
+          <MaterialCommunityIcons name="image-broken-variant" size={28} color="#94a3b8" />
+          <Text style={styles.imageFallbackText}>Tap to open image</Text>
+        </TouchableOpacity>
+      ) : (
+        <TouchableOpacity
+          onPress={() => setZoomVisible(true)}
+          activeOpacity={0.9}
+          style={styles.mediaImageContainer}
+        >
+          <Image
+            source={{ uri: imageUri }}
+            style={[styles.mediaImage, { aspectRatio }]}
+            resizeMode="contain"
+            onError={() => setLoadFailed(true)}
+          />
+          <View style={styles.zoomHintBadge}>
+            <MaterialCommunityIcons name="magnify-plus-outline" size={14} color="#334155" />
+          </View>
+        </TouchableOpacity>
+      )}
+
+      {!!displayTitle && <Text style={styles.mediaTitle}>{displayTitle}</Text>}
+      {!!displayDesc && (
+        <Text style={styles.mediaDescription}>{displayDesc}</Text>
+      )}
+
+      <ZoomableImageModal
+        visible={zoomVisible}
+        imageUri={imageUri}
+        title={displayTitle}
+        description={displayDesc}
+        onClose={() => setZoomVisible(false)}
+      />
+    </View>
+  );
+}
+
 // ─── Tab label logic ──────────────────────────────────────────────────────────
 // Rules (matching your request):
 //   • First <section class="learning-objectives"> → "Overview"  (NOT "Objectives")
@@ -179,29 +457,6 @@ function MediaVideoPlayer({
 //   • class="module-summary"                       → "Summary"
 //   • Fallback: first 16 chars of h2
 
-function deriveTabLabel(
-  heading: string,
-  sectionClass: string,
-  sectionIndex: number,
-): string {
-  const cls = sectionClass.toLowerCase();
-  const h = heading.toLowerCase();
-
-  if (cls.includes("learning-objectives") || h.includes("learning objective"))
-    return "Overview";
-  if (cls.includes("module-summary") || h.includes("module summary"))
-    return "Summary";
-  if (cls.includes("activity") || h.includes("learning activity"))
-    return "Activity";
-
-  // "Section N: ..." headings — extract the number
-  const sectionNumMatch = heading.match(/^section\s+(\d+)/i);
-  if (sectionNumMatch) return `Section ${sectionNumMatch[1]}`;
-
-  if (heading.length > 18) return heading.slice(0, 16) + "…";
-  return heading || `Section ${sectionIndex + 1}`;
-}
-
 function getSectionIcon(displayLabel: string): string {
   const l = displayLabel.toLowerCase();
   if (l === "overview") return "target";
@@ -209,182 +464,6 @@ function getSectionIcon(displayLabel: string): string {
   if (l === "activity") return "pencil-box-outline";
   if (l.startsWith("section")) return "book-open-page-variant-outline";
   return "book-open-page-variant-outline";
-}
-
-// ─── HTML parser ──────────────────────────────────────────────────────────────
-// Parses content HTML from processedModule.content (the API response).
-// Each <section> → one tab. h3 elements inside → sub-sections.
-
-function parseHtmlContent(html: string): ParsedSection[] {
-  if (!html) return [];
-
-  const sectionRegex = /<section([^>]*)>([\s\S]*?)<\/section>/gi;
-  const sectionMatches = [...html.matchAll(sectionRegex)];
-
-  if (sectionMatches.length === 0) {
-    const media = parseMediaEmbeds(html);
-    const cleanedHtml = html.replace(
-      /<figure[^>]*data-media-type=[^>]*>[\s\S]*?<\/figure>/gi,
-      "",
-    );
-    return [
-      {
-        id: "main",
-        heading: "Content",
-        displayLabel: "Content",
-        sectionClass: "",
-        subHeadings: [
-          {
-            title: "",
-            paragraphs: [stripTags(cleanedHtml)],
-            listItems: [],
-            orderedItems: [],
-            tableData: null,
-            blockquote: null,
-            figcaption: null,
-            media,
-          },
-        ],
-        rawBullets: [],
-      },
-    ];
-  }
-
-  return sectionMatches
-    .map((match, idx) => {
-      const sectionAttrs = match[1];
-      const sectionHtml = match[2];
-
-      const classMatch = sectionAttrs.match(/class="([^"]+)"/);
-      const sectionClass = classMatch ? classMatch[1] : "";
-
-      const h2Match = sectionHtml.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
-      const heading = h2Match ? stripTags(h2Match[1]) : `Section ${idx + 1}`;
-
-      const displayLabel = deriveTabLabel(heading, sectionClass, idx);
-
-      // Top-level <ol> (learning objectives list, activity steps, summary bullets)
-      // Extract from the content BEFORE the first <h3> to avoid matching lists inside h3 sub-sections
-      const preH3Content = sectionHtml.split(/<h3/i)[0] || "";
-      const topOlMatch = preH3Content.match(/<ol[^>]*>([\s\S]*?)<\/ol>/i);
-      const rawBullets: string[] = [];
-      if (topOlMatch) {
-        const liMatches =
-          topOlMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
-        liMatches.forEach((li) => rawBullets.push(stripTags(li)));
-      }
-
-      // Top-level <ul> (module-summary uses <ul> not <ol>)
-      if (rawBullets.length === 0) {
-        const topUlMatch = preH3Content.match(/<ul[^>]*>([\s\S]*?)<\/ul>/i);
-        if (topUlMatch) {
-          const liMatches =
-            topUlMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
-          liMatches.forEach((li) => rawBullets.push(stripTags(li)));
-        }
-      }
-
-      // Split by h3
-      const h3Regex = /<h3[^>]*>([\s\S]*?)<\/h3>([\s\S]*?)(?=<h3|$)/gi;
-      const h3Matches = [...sectionHtml.matchAll(h3Regex)];
-
-      const subHeadings = h3Matches.map((h3) => {
-        const title = stripTags(h3[1]);
-        const rawBody = h3[2] ?? "";
-
-        // Extract media embeds from the raw body FIRST, then strip those
-        // <figure> blocks out before parsing paragraphs/lists/figcaption —
-        // otherwise the media embed's own <figcaption> (which duplicates
-        // its data-media-title) gets picked up again as a generic
-        // section figcaption and the title appears to repeat.
-        const media = parseMediaEmbeds(rawBody);
-        const body = rawBody.replace(
-          /<figure[^>]*data-media-type=[^>]*>[\s\S]*?<\/figure>/gi,
-          "",
-        );
-
-        const pMatches = body.match(/<p[^>]*>([\s\S]*?)<\/p>/gi) ?? [];
-        const paragraphs = pMatches.map((p) => stripTags(p)).filter(Boolean);
-
-        const ulMatch = body.match(/<ul[^>]*>([\s\S]*?)<\/ul>/i);
-        const listItems: string[] = [];
-        if (ulMatch) {
-          const liMatches =
-            ulMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
-          liMatches.forEach((li) => listItems.push(stripTags(li)));
-        }
-
-        const olMatch = body.match(/<ol[^>]*>([\s\S]*?)<\/ol>/i);
-        const orderedItems: string[] = [];
-        if (olMatch) {
-          const liMatches =
-            olMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
-          liMatches.forEach((li) => orderedItems.push(stripTags(li)));
-        }
-
-        const tableMatch = body.match(/<table[^>]*>[\s\S]*?<\/table>/i);
-        const tableData = tableMatch ? parseTable(tableMatch[0]) : null;
-
-        const bqMatch = body.match(
-          /<blockquote[^>]*>([\s\S]*?)<\/blockquote>/i,
-        );
-        const blockquote = bqMatch ? stripTags(bqMatch[1]) : null;
-
-        const fcMatch = body.match(
-          /<figcaption[^>]*>([\s\S]*?)<\/figcaption>/i,
-        );
-        const figcaption = fcMatch ? stripTags(fcMatch[1]) : null;
-
-        return {
-          title,
-          paragraphs,
-          listItems,
-          orderedItems,
-          tableData,
-          blockquote,
-          figcaption,
-          media,
-        };
-      });
-
-      // Sections with no h3 — direct paragraphs (module-summary, activity, etc.)
-      if (subHeadings.length === 0) {
-        const media = parseMediaEmbeds(sectionHtml);
-        const cleanedSectionHtml = sectionHtml.replace(
-          /<figure[^>]*data-media-type=[^>]*>[\s\S]*?<\/figure>/gi,
-          "",
-        );
-        const pMatches =
-          cleanedSectionHtml.match(/<p[^>]*>([\s\S]*?)<\/p>/gi) ?? [];
-        const paragraphs = pMatches.map((p) => stripTags(p)).filter(Boolean);
-        if (
-          paragraphs.length > 0 ||
-          rawBullets.length > 0 ||
-          media.length > 0
-        ) {
-          subHeadings.push({
-            title: "",
-            paragraphs,
-            listItems: [],
-            orderedItems: [],
-            tableData: null,
-            blockquote: null,
-            figcaption: null,
-            media,
-          });
-        }
-      }
-
-      return {
-        id: `section-${idx}`,
-        heading,
-        displayLabel,
-        sectionClass,
-        subHeadings,
-        rawBullets,
-      };
-    })
-    .filter((section) => section.sectionClass !== "activity");
 }
 
 type SupportedLang = string;
@@ -776,14 +855,28 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
   }
 
   if (media.type === "image") {
+    return <MediaImageView media={media} />;
+  }
+
+  // audio
+  const resolvedAudio = resolveMediaSource(media.src, "audio");
+  if (resolvedAudio.kind === "google-drive" || resolvedAudio.kind === "link") {
     return (
       <View style={styles.mediaWrapper}>
-        <Image
-          source={{ uri: media.src }}
-          style={styles.mediaImage}
-          resizeMode="cover"
-        />
-        {!!media.title && <Text style={styles.mediaTitle}>{media.title}</Text>}
+        <TouchableOpacity
+          onPress={() => resolvedAudio.url && Linking.openURL(resolvedAudio.url).catch(() => {})}
+          style={styles.linkCard}
+          activeOpacity={0.7}
+        >
+          <MaterialCommunityIcons name="volume-high" size={24} color="#6366f1" />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.mediaTitle} numberOfLines={2}>
+              {media.title || "Audio"}
+            </Text>
+            <Text style={styles.externalLinkText}>Tap to open audio</Text>
+          </View>
+          <MaterialCommunityIcons name="open-in-new" size={18} color="#64748b" />
+        </TouchableOpacity>
         {!!media.description && (
           <Text style={styles.mediaDescription}>{media.description}</Text>
         )}
@@ -791,7 +884,6 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
     );
   }
 
-  // audio
   const progress =
     durationMillis > 0 ? Math.min(positionMillis / durationMillis, 1) : 0;
 
@@ -840,111 +932,265 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
   );
 }
 
+// ─── Table renderer ───────────────────────────────────────────────────────────
+
+const AVAILABLE_TABLE_WIDTH = Math.max(260, SCREEN_WIDTH - 70);
+
+function getMaxWordLength(texts: string[]): number {
+  let maxLen = 0;
+  for (const t of texts) {
+    const words = t.trim().split(/\s+/);
+    for (const w of words) {
+      if (w.length > maxLen) maxLen = w.length;
+    }
+  }
+  return maxLen;
+}
+
+function computeTableLayout(table: TableData): {
+  colWidths: number[];
+  needsHorizontalScroll: boolean;
+} {
+  const numCols = Math.max(
+    table.headers.length,
+    ...table.rows.map((r) => r.length),
+    1,
+  );
+
+  // Ensure every column is wide enough to fit its longest single word
+  // without breaking mid-word (e.g. "Reinheitsgebot", "Established").
+  const minWordWidths = Array.from({ length: numCols }, (_, ci) => {
+    const colTexts = [
+      table.headers[ci] || "",
+      ...table.rows.map((r) => r[ci] || ""),
+    ];
+    const maxWordLen = getMaxWordLength(colTexts);
+    return Math.min(180, Math.max(66, Math.ceil(maxWordLen * 7.2) + 18));
+  });
+
+  // Measure overall content lengths per column to distribute extra space.
+  const rawWeights = Array.from({ length: numCols }, (_, ci) => {
+    const headerLen = (table.headers[ci] || "").length;
+    const cellLens = table.rows.map((r) => (r[ci] || "").length);
+    const maxCellLen = cellLens.length > 0 ? Math.max(...cellLens) : 0;
+    const avgCellLen =
+      cellLens.length > 0
+        ? cellLens.reduce((a, b) => a + b, 0) / cellLens.length
+        : 0;
+    const effectiveLen = Math.max(headerLen * 1.1, avgCellLen * 0.85, Math.min(maxCellLen, 45));
+    return Math.max(8, effectiveLen);
+  });
+
+  const minSum = minWordWidths.reduce((a, b) => a + b, 0);
+
+  if (numCols <= 3 && minSum <= AVAILABLE_TABLE_WIDTH) {
+    const extraSpace = AVAILABLE_TABLE_WIDTH - minSum;
+    const totalWeight = rawWeights.reduce((a, b) => a + b, 0);
+    const colWidths = minWordWidths.map((minW, i) =>
+      Math.floor(minW + (rawWeights[i] / totalWeight) * extraSpace),
+    );
+    const diff = AVAILABLE_TABLE_WIDTH - colWidths.reduce((a, b) => a + b, 0);
+    if (diff > 0) colWidths[colWidths.length - 1] += diff;
+
+    return {
+      colWidths,
+      needsHorizontalScroll: false,
+    };
+  }
+
+  // Wide tables or narrow screens: respect minWordWidths and allow horizontal scroll
+  // so words never break mid-character.
+  const colWidths = rawWeights.map((w, i) =>
+    Math.max(minWordWidths[i], Math.round(Math.min(220, Math.max(88, w * 5.5 + 24)))),
+  );
+  const totalWidth = colWidths.reduce((a, b) => a + b, 0);
+  return {
+    colWidths,
+    needsHorizontalScroll: totalWidth > AVAILABLE_TABLE_WIDTH,
+  };
+}
+
+function PlaybookTable({ table }: { table: TableData }) {
+  const { colWidths, needsHorizontalScroll } = useMemo(
+    () => computeTableLayout(table),
+    [table],
+  );
+
+  const tableContent = (
+    <View>
+      {table.headers.length > 0 && (
+        <View style={styles.tableRow}>
+          {table.headers.map((h, ci) => {
+            const isNumeric = table.numericCols?.[ci] ?? false;
+            return (
+              <View
+                key={ci}
+                style={[
+                  styles.tableHeaderCell,
+                  { width: colWidths[ci] ?? 110 },
+                  ci === table.headers.length - 1 && styles.tableCellLast,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.tableHeaderText,
+                    isNumeric && styles.tableTextCenter,
+                  ]}
+                >
+                  {h}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      )}
+      {table.rows.map((row, ri) => (
+        <View
+          key={ri}
+          style={[styles.tableRow, ri % 2 === 1 && styles.tableRowAlt]}
+        >
+          {row.map((cell, ci) => {
+            const isNumeric = table.numericCols?.[ci] ?? false;
+            return (
+              <View
+                key={ci}
+                style={[
+                  styles.tableCell,
+                  { width: colWidths[ci] ?? 110 },
+                  ci === 0 && styles.tableCellFirst,
+                  ci === row.length - 1 && styles.tableCellLast,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.tableCellText,
+                    ci === 0 && styles.tableCellFirstText,
+                    isNumeric && styles.tableTextCenter,
+                  ]}
+                >
+                  {cell}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+
+  return (
+    <View style={styles.tableOuter}>
+      {needsHorizontalScroll ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator
+          nestedScrollEnabled
+        >
+          {tableContent}
+        </ScrollView>
+      ) : (
+        tableContent
+      )}
+    </View>
+  );
+}
+
 // ─── Sub-section renderer ─────────────────────────────────────────────────────
 
-function SubSection({ sub }: { sub: ParsedSection["subHeadings"][0] }) {
+function SubSection({ sub }: { sub: SubHeading }) {
+  const blocks: ContentBlock[] = useMemo(() => {
+    if (sub.blocks && sub.blocks.length > 0) {
+      return sub.blocks;
+    }
+    // Legacy fallback if a cached translation object lacks `blocks`
+    const legacy: ContentBlock[] = [];
+    sub.media?.forEach((m) => legacy.push({ type: "media", media: m }));
+    sub.paragraphs?.forEach((p) => legacy.push({ type: "paragraph", text: p }));
+    if (sub.listItems?.length) legacy.push({ type: "ul", items: sub.listItems });
+    if (sub.orderedItems?.length) legacy.push({ type: "ol", items: sub.orderedItems });
+    if (sub.tableData && sub.tableData.rows.length > 0) {
+      legacy.push({ type: "table", table: sub.tableData });
+    }
+    if (sub.blockquote) legacy.push({ type: "blockquote", text: sub.blockquote });
+    if (sub.figcaption) legacy.push({ type: "figcaption", text: sub.figcaption });
+    return legacy;
+  }, [sub]);
+
   return (
     <View style={styles.subSection}>
       {sub.title ? <Text style={styles.h3}>{sub.title}</Text> : null}
 
-      {sub.media && sub.media.length > 0 && (
-        <View style={styles.mediaList}>
-          {sub.media.map((m) => (
-            <MediaEmbedView key={m.id} media={m} />
-          ))}
-        </View>
-      )}
-
-      {sub.paragraphs.map((p, i) => (
-        <Text key={`p-${i}`} style={styles.para}>
-          {p}
-        </Text>
-      ))}
-
-      {sub.listItems.length > 0 && (
-        <View style={styles.listBlock}>
-          {sub.listItems.map((item, i) => (
-            <View key={`ul-${i}`} style={styles.listRow}>
-              <Text style={styles.bullet}>•</Text>
-              {renderFormattedText(item, styles.listText)}
-            </View>
-          ))}
-        </View>
-      )}
-
-      {sub.orderedItems.length > 0 && (
-        <View style={styles.listBlock}>
-          {sub.orderedItems.map((item, i) => (
-            <View key={`ol-${i}`} style={styles.listRow}>
-              <View style={styles.stepBadge}>
-                <Text style={styles.stepBadgeText}>{i + 1}</Text>
+      {blocks.map((block, idx) => {
+        switch (block.type) {
+          case "media":
+            return (
+              <View key={`m-${block.media.id}-${idx}`} style={styles.blockSpacing}>
+                <MediaEmbedView media={block.media} />
               </View>
-              {renderFormattedText(item, styles.listText)}
-            </View>
-          ))}
-        </View>
-      )}
+            );
 
-      {sub.tableData && sub.tableData.rows.length > 0 && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.tableScroll}
-        >
-          <View>
-            {sub.tableData.headers.length > 0 && (
-              <View style={styles.tableRow}>
-                {sub.tableData.headers.map((h, i) => (
-                  <View key={i} style={styles.tableHeaderCell}>
-                    <Text style={styles.tableHeaderText}>{h}</Text>
+          case "paragraph":
+            return (
+              <Text key={`p-${idx}`} style={styles.para}>
+                {block.text}
+              </Text>
+            );
+
+          case "ul":
+            return (
+              <View key={`ul-${idx}`} style={styles.listBlock}>
+                {block.items.map((item, i) => (
+                  <View key={`ul-${idx}-${i}`} style={styles.listRow}>
+                    <Text style={styles.bullet}>•</Text>
+                    {renderFormattedText(item, styles.listText)}
                   </View>
                 ))}
               </View>
-            )}
-            {sub.tableData.rows.map((row, ri) => (
-              <View
-                key={ri}
-                style={[styles.tableRow, ri % 2 === 1 && styles.tableRowAlt]}
-              >
-                {row.map((cell, ci) => (
-                  <View
-                    key={ci}
-                    style={[
-                      styles.tableCell,
-                      ci === 0 && styles.tableCellFirst,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.tableCellText,
-                        ci === 0 && styles.tableCellFirstText,
-                      ]}
-                    >
-                      {cell}
-                    </Text>
+            );
+
+          case "ol":
+            return (
+              <View key={`ol-${idx}`} style={styles.listBlock}>
+                {block.items.map((item, i) => (
+                  <View key={`ol-${idx}-${i}`} style={styles.listRow}>
+                    <View style={styles.stepBadge}>
+                      <Text style={styles.stepBadgeText}>{i + 1}</Text>
+                    </View>
+                    {renderFormattedText(item, styles.listText)}
                   </View>
                 ))}
               </View>
-            ))}
-          </View>
-        </ScrollView>
-      )}
+            );
 
-      {sub.blockquote && (
-        <View style={styles.blockquote}>
-          <MaterialCommunityIcons
-            name="lightbulb-on-outline"
-            size={16}
-            color="#6366f1"
-            style={{ marginBottom: 6 }}
-          />
-          <Text style={styles.blockquoteText}>{sub.blockquote}</Text>
-        </View>
-      )}
+          case "table":
+            return block.table.rows.length > 0 || block.table.headers.length > 0 ? (
+              <PlaybookTable key={`tbl-${idx}`} table={block.table} />
+            ) : null;
 
-      {sub.figcaption && (
-        <Text style={styles.figcaption}>{sub.figcaption}</Text>
-      )}
+          case "blockquote":
+            return (
+              <View key={`bq-${idx}`} style={styles.blockquote}>
+                <MaterialCommunityIcons
+                  name="lightbulb-on-outline"
+                  size={16}
+                  color="#6366f1"
+                  style={{ marginBottom: 6 }}
+                />
+                <Text style={styles.blockquoteText}>{block.text}</Text>
+              </View>
+            );
+
+          case "figcaption":
+            return (
+              <Text key={`fc-${idx}`} style={styles.figcaption}>
+                {block.text}
+              </Text>
+            );
+
+          default:
+            return null;
+        }
+      })}
     </View>
   );
 }
@@ -1181,9 +1427,8 @@ export default function CoreContentSection({
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
-const CELL_WIDTH = Math.max(120, (SCREEN_WIDTH - 64) / 3);
-
 const styles = StyleSheet.create({
+  blockSpacing: { marginBottom: 12 },
   mediaList: { marginBottom: 12, gap: 12 },
   mediaWrapper: {
     width: "100%",
@@ -1202,11 +1447,136 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: "#020617",
   },
-  mediaImage: {
+  mediaWebViewContainer: {
     width: "100%",
     aspectRatio: 16 / 9,
     borderRadius: 8,
-    backgroundColor: "#e2e8f0",
+    overflow: "hidden",
+    backgroundColor: "#020617",
+  },
+  mediaWebView: {
+    flex: 1,
+    backgroundColor: "#020617",
+  },
+  externalLinkRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginTop: 6,
+  },
+  externalLinkText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#6366f1",
+  },
+  linkCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  mediaImageContainer: {
+    width: "100%",
+    borderRadius: 8,
+    overflow: "hidden",
+    position: "relative",
+  },
+  mediaImage: {
+    width: "100%",
+    maxHeight: 360,
+    borderRadius: 8,
+  },
+  zoomHintBadge: {
+    position: "absolute",
+    right: 8,
+    bottom: 8,
+    backgroundColor: "rgba(255, 255, 255, 0.9)",
+    borderRadius: 14,
+    padding: 5,
+    borderWidth: 1,
+    borderColor: "#cbd5e1",
+  },
+  imageFallback: {
+    height: 120,
+    borderRadius: 8,
+    backgroundColor: "#f1f5f9",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  imageFallbackText: {
+    fontSize: 12,
+    color: "#6366f1",
+    fontWeight: "600",
+  },
+  zoomModalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(2, 6, 23, 0.95)",
+    justifyContent: "space-between",
+  },
+  zoomTopBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingTop: 48,
+    paddingHorizontal: 20,
+    zIndex: 10,
+  },
+  zoomControls: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  zoomControlBtn: {
+    minWidth: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: "rgba(255, 255, 255, 0.16)",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 10,
+  },
+  zoomResetText: {
+    color: "#ffffff",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  zoomCloseButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(255, 255, 255, 0.16)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  zoomStage: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    overflow: "hidden",
+  },
+  zoomAnimatedWrap: {
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  zoomCaptionBox: {
+    paddingHorizontal: 20,
+    paddingBottom: 32,
+    paddingTop: 10,
+    alignItems: "center",
+  },
+  zoomCaptionTitle: {
+    color: "#ffffff",
+    fontSize: 14,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  zoomCaptionDesc: {
+    color: "#cbd5e1",
+    fontSize: 12,
+    textAlign: "center",
+    marginTop: 4,
   },
   mediaTitle: {
     fontSize: 13,
@@ -1470,33 +1840,39 @@ const styles = StyleSheet.create({
   stepBadgeText: { fontSize: 10, fontWeight: "700", color: "#64748b" },
 
   // ── Table ─────────────────────────────────────────────────────────────────
-  tableScroll: {
+  tableOuter: {
     marginVertical: 12,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: "#e2e8f0",
+    overflow: "hidden",
+    backgroundColor: "#ffffff",
   },
-  tableRow: { flexDirection: "row" },
+  tableRow: { flexDirection: "row", alignItems: "stretch" },
   tableRowAlt: { backgroundColor: "#F8FAFC" },
   tableHeaderCell: {
-    width: CELL_WIDTH,
-    padding: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
     backgroundColor: "#EEF2FF",
     borderRightWidth: 1,
     borderRightColor: "#e2e8f0",
+    justifyContent: "center",
   },
   tableHeaderText: { fontSize: 12, fontWeight: "700", color: "#4338ca" },
   tableCell: {
-    width: CELL_WIDTH,
-    padding: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
     borderRightWidth: 1,
     borderRightColor: "#f1f5f9",
     borderTopWidth: 1,
     borderTopColor: "#f1f5f9",
+    justifyContent: "flex-start",
   },
   tableCellFirst: { backgroundColor: "#fafbff" },
-  tableCellText: { fontSize: 13, color: "#374151", lineHeight: 19 },
+  tableCellLast: { borderRightWidth: 0 },
+  tableCellText: { fontSize: 12.5, color: "#374151", lineHeight: 18 },
   tableCellFirstText: { fontWeight: "600", color: "#1e293b" },
+  tableTextCenter: { textAlign: "center" },
 
   // ── Blockquote ────────────────────────────────────────────────────────────
   blockquote: {

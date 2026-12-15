@@ -333,12 +333,24 @@ export default function SprintScreen({
 		}, [refreshSilent]),
 	);
 
-	// Background prefetch the first 3 modules of active sprint for instant opening in StudioScreen
+	// Background prefetch all modules of active sprint in small batches (2 at a time)
+	// for instant opening/switching in StudioScreen without flooding the network.
 	React.useEffect(() => {
 		if (!userId || processedModuleIds.length === 0) return;
-		processedModuleIds.slice(0, 3).forEach((pId) => {
-			if (pId) prefetchProcessedModule(pId, userId);
-		});
+		let cancelled = false;
+		const ids = processedModuleIds.filter(Boolean);
+
+		(async () => {
+			for (let i = 0; i < ids.length; i += 2) {
+				if (cancelled) break;
+				const batch = ids.slice(i, i + 2);
+				await Promise.all(batch.map((pId) => prefetchProcessedModule(pId, userId)));
+			}
+		})();
+
+		return () => {
+			cancelled = true;
+		};
 	}, [processedModuleIds, userId]);
 
 	React.useEffect(() => {
@@ -886,6 +898,14 @@ export default function SprintScreen({
 													styles.viewButtonDisabled,
 											]}
 											disabled={!hasProcessedId}
+											onPressIn={() => {
+												if (!userId) return;
+												const pid = resolveProcessedModuleId(index, {
+													title: mod.title,
+													order: mod.order,
+												});
+												if (pid) prefetchProcessedModule(pid, userId);
+											}}
 											onPress={() =>
 												handleViewContent(
 													index,
