@@ -1,5 +1,11 @@
 import { apiFetch, API_BASE_URL } from "../client";
-import { ContentCategoriesResponse, ContentItemsResponse } from "./Dto";
+import {
+  ContentCategoriesResponse,
+  ContentItemsResponse,
+  CreateShareLinkPayload,
+  CreateShareLinkResponse,
+  ResolveShareLinkResponse,
+} from "./Dto";
 
 const CONTENT_LIBRARY_URL = `${API_BASE_URL}/content-library`;
 
@@ -25,4 +31,26 @@ export const getContentItems = async (
     method: "GET",
     companyId: companyId ?? undefined,
   });
+};
+
+export const createShareLink = async (
+  payload: CreateShareLinkPayload,
+  companyId?: string | null,
+): Promise<CreateShareLinkResponse> => {
+  return apiFetch<CreateShareLinkResponse>(`${CONTENT_LIBRARY_URL}/share-links`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    companyId: companyId ?? undefined,
+  });
+};
+
+export const resolveShareLink = async (
+  token: string,
+  companyId?: string | null,
+): Promise<ResolveShareLinkResponse> => {
+  return apiFetch<ResolveShareLinkResponse>(
+    `${CONTENT_LIBRARY_URL}/share-links/${encodeURIComponent(token)}`,
+    { method: "GET", companyId: companyId ?? undefined },
+  );
 };

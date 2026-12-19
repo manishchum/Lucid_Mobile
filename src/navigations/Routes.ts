@@ -20,6 +20,7 @@ export const STACK_ROUTES = {
   MODULE_QUIZ: "ModuleQuiz",
   NOTIFICATIONS: "Notifications",
   CONTENT_VIEWER: "ContentViewer",
+  SHARE_LINK: "ShareLink",
   ROLEPLAY: "Roleplay",
   ROLEPLAY_CONFIG: "RoleplayConfig",
   ROLEPLAY_SESSION: "RoleplaySession",

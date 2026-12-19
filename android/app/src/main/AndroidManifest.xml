@@ -49,6 +49,19 @@
         <category android:name="android.intent.category.BROWSABLE"/>
         <data android:scheme="exp+lucid-mobile"/>
       </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="lucidx"/>
+      </intent-filter>
+      <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="https" android:host="*.workfloww.ai" android:pathPrefix="/content-library/share"/>
+        <data android:scheme="https" android:host="lucid.workfloww.ai" android:pathPrefix="/content-library/share"/>
+      </intent-filter>
     </activity>
   </application>
 </manifest>

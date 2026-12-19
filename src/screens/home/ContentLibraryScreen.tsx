@@ -10,6 +10,7 @@ import {
 	BackHandler,
 	Animated,
 	ScrollView,
+	Alert,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -23,6 +24,7 @@ import {
 import { ContentCategory, ContentItem } from "../../api/content-library/Dto";
 import { STACK_ROUTES } from "../../navigations/Routes";
 import RefreshSpinner from "../../components/pullToRefresh/RefreshSpinner";
+import { shareContentLink } from "../../utils/shareContent";
 
 export default function ContentLibraryScreen() {
 	const insets = useSafeAreaInsets();
@@ -38,9 +40,42 @@ export default function ContentLibraryScreen() {
 	const [isGridView, setIsGridView] = useState(false);
 	const [refreshing, setRefreshing] = useState(false);
 
+	// Multi-select inside a folder (long-press a file) -> one bundle share link.
+	const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+	const isSelecting = selectedItemIds.length > 0;
+	const toggleItemSelected = (id: string) =>
+		setSelectedItemIds((prev) =>
+			prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+		);
+	const openOrToggleItem = (item: ContentItem) => {
+		if (isSelecting) {
+			toggleItemSelected(item.id);
+		} else {
+			navigation.navigate(STACK_ROUTES.CONTENT_VIEWER, { item });
+		}
+	};
+	const shareSelectedItems = async () => {
+		const ids = selectedItemIds;
+		await shareContentLink({ item_ids: ids }, companyId);
+		setSelectedItemIds([]);
+	};
+	const promptShareFolder = (category: ContentCategory) => {
+		Alert.alert(category.name, undefined, [
+			{
+				text: "Share folder link",
+				onPress: () => shareContentLink({ category_id: category.id }, companyId),
+			},
+			{ text: "Cancel", style: "cancel" },
+		]);
+	};
+
 	useFocusEffect(
 		React.useCallback(() => {
 			const onBackPress = () => {
+				if (selectedItemIds.length > 0) {
+					setSelectedItemIds([]);
+					return true;
+				}
 				if (selectedCategory !== null) {
 					setSelectedCategory(null);
 					return true;
@@ -53,7 +88,7 @@ export default function ContentLibraryScreen() {
 				onBackPress,
 			);
 			return () => subscription.remove();
-		}, [selectedCategory]),
+		}, [selectedCategory, selectedItemIds]),
 	);
 
 	const {
@@ -316,6 +351,7 @@ export default function ContentLibraryScreen() {
 								<TouchableOpacity
 									style={styles.folderGridCard}
 									activeOpacity={0.7}
+									onLongPress={() => promptShareFolder(item)}
 									onPress={() => setSelectedCategory(item)}>
 									<View style={styles.folderIconContainer}>
 										<MaterialCommunityIcons
@@ -333,6 +369,7 @@ export default function ContentLibraryScreen() {
 										<Text style={styles.folderGridSubtitle}>
 											{itemCount}{" "}
 											{itemCount === 1 ? "ITEM" : "ITEMS"}
+											{item.restricted ? "  🔒" : ""}
 										</Text>
 									</View>
 								</TouchableOpacity>
@@ -342,6 +379,7 @@ export default function ContentLibraryScreen() {
 							<TouchableOpacity
 								style={styles.folderCard}
 								activeOpacity={0.7}
+								onLongPress={() => promptShareFolder(item)}
 								onPress={() => setSelectedCategory(item)}>
 								<View style={styles.folderIconContainer}>
 									<MaterialCommunityIcons
@@ -357,6 +395,7 @@ export default function ContentLibraryScreen() {
 									<Text style={styles.folderSubtitle}>
 										{itemCount}{" "}
 										{itemCount === 1 ? "ITEM" : "ITEMS"}
+										{item.restricted ? "  🔒" : ""}
 									</Text>
 								</View>
 								<MaterialCommunityIcons
@@ -423,7 +462,10 @@ export default function ContentLibraryScreen() {
 					<View style={styles.categoryHeader}>
 						<TouchableOpacity
 							style={styles.backButton}
-							onPress={() => setSelectedCategory(null)}>
+							onPress={() => {
+								setSelectedItemIds([]);
+								setSelectedCategory(null);
+							}}>
 							<MaterialCommunityIcons
 								name="arrow-left"
 								size={20}
@@ -472,14 +514,13 @@ export default function ContentLibraryScreen() {
 						if (isGridView) {
 							return (
 								<TouchableOpacity
-									style={styles.itemGridCard}
+									style={[
+										styles.itemGridCard,
+										selectedItemIds.includes(item.id) && styles.itemSelected,
+									]}
 									activeOpacity={0.7}
-									onPress={() =>
-										navigation.navigate(
-											STACK_ROUTES.CONTENT_VIEWER,
-											{ item },
-										)
-									}>
+									onLongPress={() => toggleItemSelected(item.id)}
+									onPress={() => openOrToggleItem(item)}>
 									<View
 										style={[
 											styles.itemIconContainer,
@@ -514,14 +555,13 @@ export default function ContentLibraryScreen() {
 						}
 						return (
 							<TouchableOpacity
-								style={styles.itemCard}
+								style={[
+									styles.itemCard,
+									selectedItemIds.includes(item.id) && styles.itemSelected,
+								]}
 								activeOpacity={0.7}
-								onPress={() =>
-									navigation.navigate(
-										STACK_ROUTES.CONTENT_VIEWER,
-										{ item },
-									)
-								}>
+								onLongPress={() => toggleItemSelected(item.id)}
+								onPress={() => openOrToggleItem(item)}>
 								<View
 									style={[
 										styles.itemIconContainer,
@@ -643,6 +683,26 @@ export default function ContentLibraryScreen() {
 				renderItemList()
 			) : (
 				renderFolderList()
+			)}
+
+			{selectedCategory && isSelecting && (
+				<View style={[styles.selectionBar, { bottom: insets.bottom + 16 }]}>
+					<Text style={styles.selectionText}>
+						{selectedItemIds.length} selected
+					</Text>
+					<View style={{ flexDirection: "row", gap: 20 }}>
+						<TouchableOpacity onPress={() => setSelectedItemIds([])}>
+							<Text style={[styles.selectionAction, { color: "#cbd5e1" }]}>
+								Cancel
+							</Text>
+						</TouchableOpacity>
+						<TouchableOpacity onPress={shareSelectedItems}>
+							<Text style={styles.selectionAction}>
+								{selectedItemIds.length > 1 ? "Share link" : "Share"}
+							</Text>
+						</TouchableOpacity>
+					</View>
+				</View>
 			)}
 		</View>
 	);
@@ -833,6 +893,25 @@ const styles = StyleSheet.create({
 		color: "#94a3b8",
 		letterSpacing: 0.5,
 	},
+	itemSelected: {
+		borderWidth: 2,
+		borderColor: "#2563eb",
+		backgroundColor: "#eff6ff",
+	},
+	selectionBar: {
+		position: "absolute",
+		left: 16,
+		right: 16,
+		flexDirection: "row",
+		alignItems: "center",
+		justifyContent: "space-between",
+		backgroundColor: "#0f172a",
+		borderRadius: 16,
+		paddingHorizontal: 16,
+		paddingVertical: 12,
+	},
+	selectionText: { color: "#fff", fontWeight: "700", fontSize: 14 },
+	selectionAction: { color: "#93c5fd", fontWeight: "700", fontSize: 14 },
 	itemCard: {
 		flexDirection: "row",
 		alignItems: "center",

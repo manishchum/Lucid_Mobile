@@ -23,7 +23,11 @@
         "NSSpeechRecognitionUsageDescription": "Allow LucidX to recognize your speech.",
         "NSMicrophoneUsageDescription": "LucidX uses your microphone so the AI roleplay partner can hear you and score your practice conversation.",
         "NSCameraUsageDescription": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent."
-      }
+      },
+      "associatedDomains": [
+        "applinks:*.workfloww.ai",
+        "applinks:lucid.workfloww.ai"
+      ]
     },
     "android": {
       "versionCode": 38,
@@ -52,6 +56,28 @@
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "*.workfloww.ai",
+              "pathPrefix": "/content-library/share"
+            },
+            {
+              "scheme": "https",
+              "host": "lucid.workfloww.ai",
+              "pathPrefix": "/content-library/share"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
       ]
     },
     "web": {
@@ -89,6 +115,7 @@
         "projectId": "89d21f55-7e01-46f0-9721-9f70ee23077d"
       }
     },
-    "owner": "anshgahois-team"
+    "owner": "anshgahois-team",
+    "scheme": "lucidx"
   }
 }

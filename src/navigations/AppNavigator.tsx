@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
-import { View, StyleSheet } from "react-native";
+import { View, StyleSheet, Linking } from "react-native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import {
   createBottomTabNavigator,
@@ -27,6 +27,9 @@ import { initMobileErrorReporting } from "../utils/errorReporter";
 import { initOfflineQueueListener } from "../utils/offlineQueue";
 import { SplashScreen } from "../components/splash/SplashScreen";
 import { homePerfMeter } from "../utils/homePerformanceMeter";
+import { parseShareToken } from "../utils/deepLinks";
+import { navigationRef } from "./NavigationService";
+import ShareLinkScreen from "../screens/home/ShareLinkScreen";
 
 // Screens
 import LoginScreen from "../screens/auth/loginScreen/LoginScreen";
@@ -229,6 +232,37 @@ function AppNavigatorContent() {
 
   const { markInteractive } = useObserve();
 
+  // Share-link deep links (https://<tenant>/content-library/share/<token> or lucidx://...).
+  // Screens only exist once logged in, so remember the token, let login/splash finish,
+  // then open the link screen. A cold start from a link works the same way.
+  const [pendingShareToken, setPendingShareToken] = useState<string | null>(null);
+  useEffect(() => {
+    const capture = (url: string | null) => {
+      const token = parseShareToken(url);
+      if (token) setPendingShareToken(token);
+    };
+    Linking.getInitialURL().then(capture).catch(() => {});
+    const sub = Linking.addEventListener("url", ({ url }) => capture(url));
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!pendingShareToken || isInitializing || !isLoggedIn || isSplashActive) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      if (navigationRef.isReady()) {
+        clearInterval(timer);
+        navigationRef.navigate(STACK_ROUTES.SHARE_LINK, { token: pendingShareToken });
+        setPendingShareToken(null);
+      } else if (tries > 30) {
+        clearInterval(timer);
+      }
+    }, 150);
+    return () => clearInterval(timer);
+  }, [pendingShareToken, isInitializing, isLoggedIn, isSplashActive]);
+
+
   // Start production crash/error reporting to the same /api/logs endpoint web points to
   const cachedEmailRef = useRef<string | null>(null);
   cachedEmailRef.current = cachedUser?.email ?? null;
@@ -301,6 +335,15 @@ function AppNavigatorContent() {
               name={STACK_ROUTES.NOTIFICATIONS}
               component={NotificationsScreen}
               options={{ presentation: "card", animation: "slide_from_right" }}
+            />
+            <Stack.Screen
+              name={STACK_ROUTES.SHARE_LINK}
+              component={ShareLinkScreen}
+              options={{
+                presentation: "card",
+                animation: "slide_from_right",
+                headerShown: false,
+              }}
             />
             <Stack.Screen
               name={STACK_ROUTES.CONTENT_VIEWER}
