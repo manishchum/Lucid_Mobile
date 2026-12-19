@@ -645,8 +645,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         isSigningInRef.current = true;
         try {
           logger.info("[Auth] Signing in with Firebase custom token...");
-          const credential = await signInWithCustomToken(getAuth(), res.token);
-          setUser(credential.user);
+          let credential: Awaited<ReturnType<typeof signInWithCustomToken>>;
+          try {
+            credential = await signInWithCustomToken(getAuth(), res.token);
+            setUser(credential.user);
+          } catch (firebaseErr: any) {
+            let tokenClaims: Record<string, unknown> | undefined;
+            try {
+              const payloadB64 = res.token.split(".")[1];
+              if (payloadB64 && typeof atob === "function") {
+                const normalized = payloadB64.replace(/-/g, "+").replace(/_/g, "/");
+                const parsed = JSON.parse(atob(normalized));
+                tokenClaims = {
+                  iss: parsed.iss,
+                  aud: parsed.aud,
+                  sub: parsed.sub,
+                  uid: parsed.uid,
+                  iat: parsed.iat,
+                  exp: parsed.exp,
+                };
+              }
+            } catch {
+              // ignore JWT decode failures
+            }
+
+            const appOpts = getAuth()?.app?.options;
+            logger.error(
+              "[Auth] signInWithCustomToken failed:\n" +
+                JSON.stringify(
+                  {
+                    code: firebaseErr?.code,
+                    message: firebaseErr?.message,
+                    nativeErrorCode: firebaseErr?.nativeErrorCode,
+                    nativeErrorMessage: firebaseErr?.nativeErrorMessage,
+                    userInfo: firebaseErr?.userInfo,
+                    firebaseApp: appOpts
+                      ? {
+                          projectId: appOpts.projectId,
+                          appId: appOpts.appId,
+                          apiKeySuffix: appOpts.apiKey
+                            ? `...${String(appOpts.apiKey).slice(-6)}`
+                            : undefined,
+                        }
+                      : undefined,
+                    tokenClaims,
+                  },
+                  null,
+                  2,
+                ),
+            );
+            throw firebaseErr;
+          }
 
           if (cleanLocal) {
             setPhoneNumberState(cleanLocal);

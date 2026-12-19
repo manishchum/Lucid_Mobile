@@ -25,6 +25,7 @@
     "domhandler": "5.0.3",
     "expo": "~57.0.19",
     "expo-audio": "~57.0.4",
+    "expo-build-properties": "~57.0.24",
     "expo-camera": "~57.0.4",
     "expo-dev-client": "~57.0.18",
     "expo-file-system": "~57.0.6",

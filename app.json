@@ -22,7 +22,8 @@
         ],
         "NSSpeechRecognitionUsageDescription": "Allow LucidX to recognize your speech.",
         "NSMicrophoneUsageDescription": "LucidX uses your microphone so the AI roleplay partner can hear you and score your practice conversation.",
-        "NSCameraUsageDescription": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent."
+        "NSCameraUsageDescription": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent.",
+        "ITSAppUsesNonExemptEncryption": false
       },
       "associatedDomains": [
         "applinks:*.workfloww.ai",
@@ -47,7 +48,8 @@
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS"
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.CAMERA"
       ],
       "blockedPermissions": [
         "android.permission.ACTIVITY_RECOGNITION",
@@ -84,6 +86,14 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "useFrameworks": "static"
+          }
+        }
+      ],
       "@react-native-firebase/app",
       "@react-native-firebase/auth",
       "expo-screen-orientation",
