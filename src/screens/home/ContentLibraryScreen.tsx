@@ -24,7 +24,9 @@ import {
 import { ContentCategory, ContentItem } from "../../api/content-library/Dto";
 import { STACK_ROUTES } from "../../navigations/Routes";
 import RefreshSpinner from "../../components/pullToRefresh/RefreshSpinner";
-import { shareContentLink } from "../../utils/shareContent";
+import { shareContentLink, copyContentLink } from "../../utils/shareContent";
+import ShareSheet, { ShareSheetAction } from "../../components/contentLibrary/ShareSheet";
+import FolderCard from "../../components/contentLibrary/FolderCard";
 
 export default function ContentLibraryScreen() {
 	const insets = useSafeAreaInsets();
@@ -59,15 +61,55 @@ export default function ContentLibraryScreen() {
 		await shareContentLink({ item_ids: ids }, companyId);
 		setSelectedItemIds([]);
 	};
-	const promptShareFolder = (category: ContentCategory) => {
-		Alert.alert(category.name, undefined, [
-			{
-				text: "Share folder link",
-				onPress: () => shareContentLink({ category_id: category.id }, companyId),
-			},
-			{ text: "Cancel", style: "cancel" },
-		]);
+	const [sheet, setSheet] = useState<{
+		title: string;
+		subtitle?: string;
+		actions: ShareSheetAction[];
+	} | null>(null);
+	const [toast, setToast] = useState<string | null>(null);
+	const showToast = (msg: string) => {
+		setToast(msg);
+		setTimeout(() => setToast(null), 1800);
 	};
+	const linkActions = (
+		payload: { item_ids?: string[]; category_id?: string },
+		extra: ShareSheetAction[] = [],
+	): ShareSheetAction[] => [
+		...extra,
+		{
+			key: "copy",
+			label: "Copy link",
+			icon: "link-variant",
+			onPress: async () => {
+				if (await copyContentLink(payload, companyId)) showToast("Link copied");
+			},
+		},
+		{
+			key: "share",
+			label: "Share via...",
+			icon: "share-variant-outline",
+			onPress: () => shareContentLink(payload, companyId),
+		},
+	];
+	const promptShareFolder = (category: ContentCategory) =>
+		setSheet({
+			title: category.name,
+			subtitle: "Folder",
+			actions: linkActions({ category_id: category.id }),
+		});
+	const promptItemMenu = (item: ContentItem) =>
+		setSheet({
+			title: item.title,
+			subtitle: fileMeta(item),
+			actions: linkActions({ item_ids: [item.id] }, [
+				{
+					key: "open",
+					label: "Open",
+					icon: "open-in-new",
+					onPress: () => navigation.navigate(STACK_ROUTES.CONTENT_VIEWER, { item }),
+				},
+			]),
+		});
 
 	useFocusEffect(
 		React.useCallback(() => {
@@ -235,6 +277,67 @@ export default function ContentLibraryScreen() {
 		return { name: "file-document-outline", color: "#64748B", bgColor: "#F8FAFC" };
 	};
 
+	const fileTypeLabel = (item: ContentItem) => {
+		const url = (item.file_url || "").split("?")[0];
+		const ext = url.includes(".") ? url.split(".").pop() : "";
+		if (ext && ext.length <= 5) return ext.toUpperCase();
+		const sub = (item.file_type || "").split("/").pop() || "File";
+		return sub.slice(0, 5).toUpperCase();
+	};
+	const formatSize = (n?: number) => {
+		if (!n) return "";
+		if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+		return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+	};
+	const fileMeta = (item: ContentItem) => {
+		const date = item.created_at
+			? new Date(item.created_at).toLocaleDateString(undefined, {
+					day: "numeric",
+					month: "short",
+					year: "numeric",
+				})
+			: "";
+		return [fileTypeLabel(item), formatSize(item.file_size), date]
+			.filter(Boolean)
+			.join(" · ");
+	};
+	const renderFileRow = (item: ContentItem, folderName?: string) => {
+		const iconProps = getFileIconProps(item.file_type, item.file_url);
+		const selected = selectedItemIds.includes(item.id);
+		return (
+			<TouchableOpacity
+				key={item.id}
+				style={[styles.fileRow, selected && styles.fileRowSelected]}
+				activeOpacity={0.7}
+				onLongPress={() => toggleItemSelected(item.id)}
+				onPress={() => openOrToggleItem(item)}>
+				<View style={[styles.fileIcon, { backgroundColor: iconProps.bgColor }]}>
+					<MaterialCommunityIcons name={iconProps.name} size={22} color={iconProps.color} />
+				</View>
+				<View style={{ flex: 1 }}>
+					<Text numberOfLines={1} style={styles.fileTitle}>{item.title}</Text>
+					<Text numberOfLines={1} style={styles.fileMeta}>
+						{folderName ? `${folderName} · ` : ""}{fileMeta(item)}
+					</Text>
+				</View>
+				{isSelecting ? (
+					<MaterialCommunityIcons
+						name={selected ? "check-circle" : "checkbox-blank-circle-outline"}
+						size={22}
+						color={selected ? "#2563eb" : "#cbd5e1"}
+					/>
+				) : (
+					<TouchableOpacity
+						hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}
+						onPress={() => promptItemMenu(item)}
+						accessibilityLabel={`${item.title} options`}>
+						<MaterialCommunityIcons name="dots-vertical" size={22} color="#64748b" />
+					</TouchableOpacity>
+				)}
+			</TouchableOpacity>
+		);
+	};
+
 	const renderFolderList = () => {
 		let filteredCategories = categories.filter((c) =>
 			c.name.toLowerCase().includes(searchQuery.toLowerCase()),
@@ -261,157 +364,59 @@ export default function ContentLibraryScreen() {
 			}
 		});
 
+		const q = searchQuery.trim().toLowerCase();
+		const matchedFiles = q
+			? allItems.filter(
+					(it) =>
+						it.title.toLowerCase().includes(q) ||
+						(it.description || "").toLowerCase().includes(q),
+				)
+			: [];
+		const folderNameOf = (id: string) =>
+			categories.find((c) => c.id === id)?.name;
+
 		return (
 			<>
-				<View style={styles.toolbarContainer}>
-					<View style={styles.sortContainer}>
-						<Text style={styles.sortLabel}>SORT BY:</Text>
-						<View style={{ zIndex: 10 }}>
-							<TouchableOpacity
-								style={styles.sortDropdown}
-								onPress={() =>
-									setShowSortDropdown(!showSortDropdown)
-								}>
-								<Text style={styles.sortDropdownText}>
-									{sortBy}
-								</Text>
-								<MaterialCommunityIcons
-									name={
-										showSortDropdown
-											? "chevron-up"
-											: "chevron-down"
-									}
-									size={18}
-									color="#475569"
-								/>
-							</TouchableOpacity>
-
-							{showSortDropdown && (
-								<View style={styles.dropdownMenu}>
-									{(["Newest", "A-Z", "Z-A"] as const).map(
-										(option) => (
-											<TouchableOpacity
-												key={option}
-												style={styles.dropdownItem}
-												onPress={() => {
-													setSortBy(option);
-													setShowSortDropdown(false);
-												}}>
-												<Text
-													style={[
-														styles.dropdownItemText,
-														sortBy === option &&
-															styles.dropdownItemTextSelected,
-													]}>
-													{option}
-												</Text>
-												{sortBy === option && (
-													<MaterialCommunityIcons
-														name="check"
-														size={16}
-														color="#3b82f6"
-													/>
-												)}
-											</TouchableOpacity>
-										),
-									)}
-								</View>
-							)}
-						</View>
-					</View>
-
-					<TouchableOpacity
-						style={styles.toggleViewBtn}
-						onPress={() => setIsGridView(!isGridView)}
-						activeOpacity={0.7}>
-						<MaterialCommunityIcons
-							name={
-								isGridView ? "view-list" : "view-grid-outline"
-							}
-							size={20}
-							color="#475569"
-						/>
-					</TouchableOpacity>
-				</View>
-
 				<FlatList
-					key={isGridView ? "grid" : "list"}
-					numColumns={isGridView ? 2 : 1}
+					numColumns={2}
 					data={filteredCategories}
 					keyExtractor={(item: ContentCategory) => item.id}
 					showsVerticalScrollIndicator={false}
-					contentContainerStyle={
-						isGridView ? styles.gridContent : styles.listContent
-					}
+					columnWrapperStyle={styles.folderRow}
+					contentContainerStyle={styles.folderGridContent}
 					refreshControl={RefreshSpinner(refreshing, onRefresh)}
-					renderItem={({ item }: { item: ContentCategory }) => {
-						const itemCount = getItemsForCategory(item.id).length;
-						if (isGridView) {
-							return (
-								<TouchableOpacity
-									style={styles.folderGridCard}
-									activeOpacity={0.7}
-									onLongPress={() => promptShareFolder(item)}
-									onPress={() => setSelectedCategory(item)}>
-									<View style={styles.folderIconContainer}>
-										<MaterialCommunityIcons
-											name="folder-outline"
-											size={24}
-											color="#3b82f6"
-										/>
-									</View>
-									<View style={styles.folderTextContainer}>
-										<Text
-											numberOfLines={2}
-											style={styles.folderGridTitle}>
-											{item.name}
-										</Text>
-										<Text style={styles.folderGridSubtitle}>
-											{itemCount}{" "}
-											{itemCount === 1 ? "ITEM" : "ITEMS"}
-											{item.restricted ? "  🔒" : ""}
-										</Text>
-									</View>
-								</TouchableOpacity>
-							);
-						}
-						return (
-							<TouchableOpacity
-								style={styles.folderCard}
-								activeOpacity={0.7}
-								onLongPress={() => promptShareFolder(item)}
-								onPress={() => setSelectedCategory(item)}>
-								<View style={styles.folderIconContainer}>
-									<MaterialCommunityIcons
-										name="folder-outline"
-										size={24}
-										color="#3b82f6"
-									/>
-								</View>
-								<View style={styles.folderTextContainer}>
-									<Text style={styles.folderTitle}>
-										{item.name}
-									</Text>
-									<Text style={styles.folderSubtitle}>
-										{itemCount}{" "}
-										{itemCount === 1 ? "ITEM" : "ITEMS"}
-										{item.restricted ? "  🔒" : ""}
-									</Text>
-								</View>
-								<MaterialCommunityIcons
-									name="chevron-right"
-									size={24}
-									color="#cbd5e1"
-								/>
-							</TouchableOpacity>
-						);
-					}}
+					renderItem={({ item }: { item: ContentCategory }) => (
+						<FolderCard
+							name={item.name}
+							fileCount={getItemsForCategory(item.id).length}
+							onPress={() => {
+								setSearchQuery("");
+								setSelectedCategory(item);
+							}}
+							onMenu={() => promptShareFolder(item)}
+						/>
+					)}
+					ListHeaderComponent={
+						q && filteredCategories.length > 0 ? (
+							<Text style={styles.sectionLabel}>FOLDERS</Text>
+						) : null
+					}
+					ListFooterComponent={
+						matchedFiles.length > 0 ? (
+							<View>
+								<Text style={styles.sectionLabel}>FILES</Text>
+								{matchedFiles.map((f) => renderFileRow(f, folderNameOf(f.category_id)))}
+							</View>
+						) : null
+					}
 					ListEmptyComponent={
-						<View style={styles.emptyContainer}>
-							<Text style={styles.emptyText}>
-								No folders found
-							</Text>
-						</View>
+						matchedFiles.length > 0 ? null : (
+							<View style={styles.emptyContainer}>
+								<Text style={styles.emptyText}>
+									{q ? "No folders or files found" : "No folders found"}
+								</Text>
+							</View>
+						)
 					}
 				/>
 			</>
@@ -458,139 +463,52 @@ export default function ContentLibraryScreen() {
 
 		return (
 			<>
-				<View style={styles.categoryHeaderRow}>
-					<View style={styles.categoryHeader}>
-						<TouchableOpacity
-							style={styles.backButton}
-							onPress={() => {
-								setSelectedItemIds([]);
-								setSelectedCategory(null);
-							}}>
-							<MaterialCommunityIcons
-								name="arrow-left"
-								size={20}
-								color="#0f172a"
-							/>
-						</TouchableOpacity>
-						<View>
-							<Text
-								numberOfLines={1}
-								style={styles.categoryHeaderTitle}>
+				<View style={styles.crumbRow}>
+					<TouchableOpacity
+						style={styles.backButton}
+						onPress={() => {
+							setSelectedItemIds([]);
+							setSelectedCategory(null);
+						}}
+						accessibilityLabel="Back to library">
+						<MaterialCommunityIcons name="arrow-left" size={20} color="#0f172a" />
+					</TouchableOpacity>
+					<View style={{ flex: 1 }}>
+						<View style={styles.crumbs}>
+							<TouchableOpacity
+								onPress={() => {
+									setSelectedItemIds([]);
+									setSelectedCategory(null);
+								}}>
+								<Text style={styles.crumbLink}>Library</Text>
+							</TouchableOpacity>
+							<MaterialCommunityIcons name="chevron-right" size={16} color="#94a3b8" />
+							<Text numberOfLines={1} style={styles.crumbCurrent}>
 								{selectedCategory.name}
 							</Text>
-							<Text style={styles.categoryHeaderSubtitle}>
-								{items.length}{" "}
-								{items.length === 1 ? "ITEM" : "ITEMS"}
-							</Text>
 						</View>
+						<Text style={styles.categoryHeaderSubtitle}>
+							{items.length} {items.length === 1 ? "FILE" : "FILES"}
+						</Text>
 					</View>
-
 					<TouchableOpacity
 						style={styles.toggleViewBtn}
-						onPress={() => setIsGridView(!isGridView)}
-						activeOpacity={0.7}>
-						<MaterialCommunityIcons
-							name={
-								isGridView ? "view-list" : "view-grid-outline"
-							}
-							size={20}
-							color="#475569"
-						/>
+						onPress={() => promptShareFolder(selectedCategory)}
+						accessibilityLabel="Folder options">
+						<MaterialCommunityIcons name="dots-vertical" size={20} color="#475569" />
 					</TouchableOpacity>
 				</View>
 
 				<FlatList
-					key={isGridView ? "grid" : "list"}
-					numColumns={isGridView ? 2 : 1}
 					data={items}
 					keyExtractor={(item: ContentItem) => item.id}
 					showsVerticalScrollIndicator={false}
-					contentContainerStyle={
-						isGridView ? styles.gridContent : styles.listContent
-					}
+					contentContainerStyle={styles.fileListContent}
 					refreshControl={RefreshSpinner(refreshing, onRefresh)}
-					renderItem={({ item }: { item: ContentItem }) => {
-						const iconProps = getFileIconProps(item.file_type, item.file_url);
-						if (isGridView) {
-							return (
-								<TouchableOpacity
-									style={[
-										styles.itemGridCard,
-										selectedItemIds.includes(item.id) && styles.itemSelected,
-									]}
-									activeOpacity={0.7}
-									onLongPress={() => toggleItemSelected(item.id)}
-									onPress={() => openOrToggleItem(item)}>
-									<View
-										style={[
-											styles.itemIconContainer,
-											{
-												backgroundColor:
-													iconProps.bgColor,
-												marginBottom: 12,
-											},
-										]}>
-										<MaterialCommunityIcons
-											name={iconProps.name}
-											size={24}
-											color={iconProps.color}
-										/>
-									</View>
-									<View style={styles.itemTextContainer}>
-										<Text
-											numberOfLines={2}
-											style={styles.itemGridTitle}>
-											{item.title}
-										</Text>
-										{item.description ? (
-											<Text
-												numberOfLines={1}
-												style={styles.itemGridSubtitle}>
-												{item.description}
-											</Text>
-										) : null}
-									</View>
-								</TouchableOpacity>
-							);
-						}
-						return (
-							<TouchableOpacity
-								style={[
-									styles.itemCard,
-									selectedItemIds.includes(item.id) && styles.itemSelected,
-								]}
-								activeOpacity={0.7}
-								onLongPress={() => toggleItemSelected(item.id)}
-								onPress={() => openOrToggleItem(item)}>
-								<View
-									style={[
-										styles.itemIconContainer,
-										{ backgroundColor: iconProps.bgColor },
-									]}>
-									<MaterialCommunityIcons
-										name={iconProps.name}
-										size={24}
-										color={iconProps.color}
-									/>
-								</View>
-								<View style={styles.itemTextContainer}>
-									<Text style={styles.itemTitle}>
-										{item.title}
-									</Text>
-									<Text
-										style={styles.itemSubtitle}
-										numberOfLines={1}>
-										{item.description}
-									</Text>
-								</View>
-							</TouchableOpacity>
-						);
-					}}
+					renderItem={({ item }: { item: ContentItem }) => renderFileRow(item)}
 					ListEmptyComponent={
 						<View style={styles.emptyContainer}>
-							<Text style={styles.emptyText}>
-								No items found in this folder
-							</Text>
+							<Text style={styles.emptyText}>No files in this folder</Text>
 						</View>
 					}
 				/>
@@ -600,20 +518,66 @@ export default function ContentLibraryScreen() {
 
 	return (
 		<View style={styles.container}>
-			<View style={styles.searchContainer}>
-				<MaterialCommunityIcons
-					name="magnify"
-					size={22}
-					color="#94a3b8"
-					style={styles.searchIcon}
-				/>
-				<TextInput
-					style={styles.searchInput}
-					placeholder="Search courses, folders or topics..."
-					value={searchQuery}
-					onChangeText={setSearchQuery}
-					placeholderTextColor="#94a3b8"
-				/>
+			<View style={styles.searchWrap}>
+				<View style={styles.searchContainer}>
+					<MaterialCommunityIcons
+						name="magnify"
+						size={22}
+						color="#94a3b8"
+						style={styles.searchIcon}
+					/>
+					<TextInput
+						style={styles.searchInput}
+						placeholder="Search folders or files"
+						value={searchQuery}
+						onChangeText={setSearchQuery}
+						placeholderTextColor="#94a3b8"
+					/>
+					{searchQuery.length > 0 && (
+						<TouchableOpacity
+							hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+							onPress={() => setSearchQuery("")}
+							accessibilityLabel="Clear search">
+							<MaterialCommunityIcons name="close-circle" size={18} color="#94a3b8" />
+						</TouchableOpacity>
+					)}
+					<View style={styles.searchDivider} />
+					<TouchableOpacity
+						style={styles.sortInline}
+						onPress={() => setShowSortDropdown(!showSortDropdown)}>
+						<MaterialCommunityIcons name="sort" size={18} color="#475569" />
+						<Text style={styles.sortDropdownText}>{sortBy}</Text>
+						<MaterialCommunityIcons
+							name={showSortDropdown ? "chevron-up" : "chevron-down"}
+							size={16}
+							color="#475569"
+						/>
+					</TouchableOpacity>
+				</View>
+				{showSortDropdown && (
+					<View style={[styles.dropdownMenu, { left: undefined, right: 0 }]}>
+						{(["Newest", "A-Z", "Z-A"] as const).map((option) => (
+							<TouchableOpacity
+								key={option}
+								style={styles.dropdownItem}
+								onPress={() => {
+									setSortBy(option);
+									setShowSortDropdown(false);
+								}}>
+								<Text
+									style={[
+										styles.dropdownItemText,
+										sortBy === option && styles.dropdownItemTextSelected,
+									]}>
+									{option}
+								</Text>
+								{sortBy === option && (
+									<MaterialCommunityIcons name="check" size={16} color="#3b82f6" />
+								)}
+							</TouchableOpacity>
+						))}
+					</View>
+				)}
 			</View>
 
 			{loadingCats || loadingItems ? (
@@ -685,6 +649,19 @@ export default function ContentLibraryScreen() {
 				renderFolderList()
 			)}
 
+			<ShareSheet
+				visible={!!sheet}
+				title={sheet?.title ?? ""}
+				subtitle={sheet?.subtitle}
+				actions={sheet?.actions ?? []}
+				onClose={() => setSheet(null)}
+			/>
+			{toast ? (
+				<View style={[styles.toast, { bottom: insets.bottom + 28 }]} pointerEvents="none">
+					<Text style={styles.toastText}>{toast}</Text>
+				</View>
+			) : null}
+
 			{selectedCategory && isSelecting && (
 				<View style={[styles.selectionBar, { bottom: insets.bottom + 16 }]}>
 					<Text style={styles.selectionText}>
@@ -713,13 +690,28 @@ const styles = StyleSheet.create({
 		flex: 1,
 		backgroundColor: "#fff",
 	},
+	searchWrap: {
+		marginHorizontal: 16,
+		marginTop: 16,
+		marginBottom: 16,
+		zIndex: 20,
+	},
+	searchDivider: {
+		width: 1,
+		height: 24,
+		backgroundColor: "#e2e8f0",
+		marginHorizontal: 8,
+	},
+	sortInline: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 4,
+		paddingVertical: 6,
+	},
 	searchContainer: {
 		flexDirection: "row",
 		alignItems: "center",
 		backgroundColor: "#ffffff",
-		marginHorizontal: 16,
-		marginTop: 16,
-		marginBottom: 20,
 		borderRadius: 12,
 		borderWidth: 1,
 		borderColor: "#e2e8f0",
@@ -961,6 +953,56 @@ const styles = StyleSheet.create({
 		color: "#94a3b8",
 		fontWeight: "500",
 	},
+	sectionLabel: {
+		fontSize: 11,
+		fontWeight: "700",
+		color: "#94a3b8",
+		letterSpacing: 0.8,
+		marginBottom: 10,
+		marginTop: 4,
+	},
+	crumbRow: {
+		flexDirection: "row",
+		alignItems: "center",
+		paddingHorizontal: 16,
+		marginTop: 16,
+		marginBottom: 12,
+		gap: 12,
+	},
+	crumbs: { flexDirection: "row", alignItems: "center" },
+	crumbLink: { fontSize: 14, fontWeight: "600", color: "#2563eb" },
+	crumbCurrent: { flex: 1, fontSize: 14, fontWeight: "800", color: "#0f172a" },
+	fileListContent: { paddingHorizontal: 16, paddingBottom: 100 },
+	fileRow: {
+		flexDirection: "row",
+		alignItems: "center",
+		paddingVertical: 12,
+		paddingHorizontal: 4,
+		borderBottomWidth: StyleSheet.hairlineWidth,
+		borderBottomColor: "#e2e8f0",
+		gap: 12,
+	},
+	fileRowSelected: { backgroundColor: "#eff6ff", borderRadius: 12 },
+	fileIcon: {
+		width: 42,
+		height: 42,
+		borderRadius: 12,
+		alignItems: "center",
+		justifyContent: "center",
+	},
+	fileTitle: { fontSize: 15, fontWeight: "700", color: "#0f172a" },
+	fileMeta: { fontSize: 12, color: "#94a3b8", marginTop: 2, fontWeight: "500" },
+	toast: {
+		position: "absolute",
+		alignSelf: "center",
+		backgroundColor: "#0f172a",
+		paddingHorizontal: 18,
+		paddingVertical: 10,
+		borderRadius: 20,
+	},
+	toastText: { color: "#fff", fontWeight: "700", fontSize: 13 },
+	folderRow: { gap: 14, marginBottom: 14, justifyContent: "flex-start" },
+	folderGridContent: { paddingHorizontal: 16, paddingBottom: 32 },
 	gridContent: {
 		paddingHorizontal: 10,
 		paddingBottom: 24,

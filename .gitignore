@@ -84,3 +84,4 @@ my-release-key.keystore
 .agents/*
 .claude/*
 skills-lock.json
+docs/*
