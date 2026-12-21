@@ -244,7 +244,7 @@ export default function ChatInterface({
 }: ChatInterfaceProps) {
   const [inputText, setInputText] = React.useState("");
   const [isLoading, setIsLoading] = React.useState(false);
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const hasConversation = messages.length > 0;
 

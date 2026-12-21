@@ -8,7 +8,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
-  Dimensions,
+  useWindowDimensions,
   ActivityIndicator,
   BackHandler,
 } from "react-native";
@@ -19,9 +19,8 @@ import { useNetworkStatus } from "../../hooks/network/useNetworkStatus";
 import NoInternetModal from "../../components/networkModal/NetworkModal";
 import { formatDisplayPhone } from "../../utils/countries";
 
-const { width } = Dimensions.get("window");
-
 export default function OTPScreen() {
+  const { width } = useWindowDimensions();
   const { phoneNumber, selectedCountry, setOtpStep, verifyOTP, sendOTP } =
     useAuth();
 
@@ -40,7 +39,7 @@ export default function OTPScreen() {
   const [showNoInternet, setShowNoInternet] = useState(false);
 
   const isOnline = useNetworkStatus();
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Focus input on mount
@@ -153,6 +152,7 @@ export default function OTPScreen() {
             key={i}
             style={[
               styles.otpBox,
+              { width: (width - 80) / 6 },
               char && styles.otpBoxActive,
               isFocused && styles.otpBoxFocused,
               (error || isInvalidated) && styles.otpBoxError,
@@ -325,7 +325,6 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   otpBox: {
-    width: (width - 80) / 6,
     height: 60,
     borderRadius: 12,
     backgroundColor: "#F8FAFC",

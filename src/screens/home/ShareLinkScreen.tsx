@@ -150,7 +150,7 @@ export default function ShareLinkScreen() {
 									your function and {data.hidden_count === 1 ? "is" : "are"} not shown.
 								</Text>
 							</View>
-						) : null
+						) : undefined
 					}
 					ListEmptyComponent={
 						<Text style={styles.empty}>This folder has no files yet.</Text>

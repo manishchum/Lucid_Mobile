@@ -4,14 +4,12 @@ import {
   Text,
   StyleSheet,
   Animated,
-  Dimensions,
+  useWindowDimensions,
   StatusBar,
   Platform,
   Image,
   Easing,
 } from "react-native";
-
-const { width } = Dimensions.get("window");
 
 interface SplashScreenProps {
   isDataReady?: boolean;
@@ -26,6 +24,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   minimumDurationMs = 300,
   maxTimeoutMs = 6000,
 }) => {
+  const { width } = useWindowDimensions();
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0.88)).current;
   const logoPulse = useRef(new Animated.Value(1)).current;
@@ -310,7 +309,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         },
       ]}
     >
-      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+      <StatusBar barStyle="dark-content" />
 
       {/* Subtle Ambient Light Accents */}
       <View style={styles.glowTopRight} />
@@ -350,7 +349,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       </Animated.View>
 
       {/* Bottom Sleek Dynamic Progress Loader */}
-      <View style={styles.progressContainer}>
+      <View style={[styles.progressContainer, { width: width * 0.68 }]}>
         <View style={styles.statusRow}>
           <Animated.View
             style={{
@@ -466,7 +465,6 @@ const styles = StyleSheet.create({
   progressContainer: {
     position: "absolute",
     bottom: Platform.OS === "ios" ? 64 : 48,
-    width: width * 0.68,
     alignItems: "center",
   },
   track: {

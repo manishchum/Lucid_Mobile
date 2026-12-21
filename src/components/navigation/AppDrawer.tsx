@@ -5,7 +5,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Animated,
-  Dimensions,
+  useWindowDimensions,
   TouchableWithoutFeedback,
   StatusBar,
   BackHandler,
@@ -24,10 +24,9 @@ import { useFeatureGating, FEATURES } from "../../hooks/useFeatureGating";
 import SignOutModal from "../modals/SignOutModal";
 import { toE164Phone } from "../../utils/countries";
 
-const { width } = Dimensions.get("window");
-const DRAWER_WIDTH = width * 0.78;
-
 export default function AppDrawer() {
+  const { width } = useWindowDimensions();
+  const drawerWidth = width * 0.78;
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const { isDrawerOpen, closeDrawer } = useDrawer();
@@ -41,7 +40,7 @@ export default function AppDrawer() {
   
   const [user, setUser] = useState<any>(null);
 
-  const slideAnim = useRef(new Animated.Value(DRAWER_WIDTH)).current;
+  const slideAnim = useRef(new Animated.Value(drawerWidth)).current;
   const opacityAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -69,7 +68,7 @@ export default function AppDrawer() {
   useEffect(() => {
     Animated.parallel([
       Animated.timing(slideAnim, {
-        toValue: isDrawerOpen ? 0 : DRAWER_WIDTH,
+        toValue: isDrawerOpen ? 0 : drawerWidth,
         duration: 250,
         useNativeDriver: true,
       }),
@@ -171,6 +170,7 @@ export default function AppDrawer() {
         style={[
           styles.drawerContainer,
           {
+            width: drawerWidth,
             paddingTop: insets.top + 16,
             paddingBottom: insets.bottom + 16,
             transform: [{ translateX: slideAnim }],
@@ -304,7 +304,6 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(15, 23, 42, 0.4)",
   },
   drawerContainer: {
-    width: DRAWER_WIDTH,
     height: "100%",
     backgroundColor: "#ffffff",
     borderTopLeftRadius: 24,

@@ -237,8 +237,8 @@ function AppNavigatorContent() {
   // then open the link screen. A cold start from a link works the same way.
   const [pendingShareToken, setPendingShareToken] = useState<string | null>(null);
   useEffect(() => {
-    const capture = (url: string | null) => {
-      const token = parseShareToken(url);
+    const capture = (url: string | null | undefined) => {
+      const token = parseShareToken(url ?? null);
       if (token) setPendingShareToken(token);
     };
     Linking.getInitialURL().then(capture).catch(() => {});

@@ -11,7 +11,6 @@ import {
   StatusBar,
   Animated,
   Easing,
-  Dimensions,
   Platform,
   NativeSyntheticEvent,
   NativeScrollEvent,
@@ -41,7 +40,6 @@ import { ApiError } from "../../api/users/Request";
 import { QuizScoreDonut } from "../../components/quiz/QuizScoreDonut";
 import { APP_ROUTES } from "../../navigations/Routes";
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 const PAGE_SIZE = 10;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -79,10 +77,12 @@ function ConfettiParticle({
   delay,
   color,
   x,
+  screenHeight,
 }: {
   delay: number;
   color: string;
   x: number;
+  screenHeight: number;
 }) {
   const translateY = useRef(new Animated.Value(-30)).current;
   const translateX = useRef(new Animated.Value(0)).current;
@@ -95,7 +95,7 @@ function ConfettiParticle({
       Animated.delay(delay),
       Animated.parallel([
         Animated.timing(translateY, {
-          toValue: SCREEN_HEIGHT * 0.8,
+          toValue: screenHeight * 0.8,
           duration: 2600,
           useNativeDriver: true,
           easing: Easing.out(Easing.quad),
@@ -144,12 +144,13 @@ function ConfettiParticle({
 }
 
 function Confetti({ visible }: { visible: boolean }) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   if (!visible) return null;
   const particles = Array.from({ length: 64 }, (_, i) => ({
     id: i,
     delay: Math.random() * 800,
     color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
-    x: Math.random() * SCREEN_WIDTH,
+    x: Math.random() * screenWidth,
   }));
   return (
     <View
@@ -160,7 +161,7 @@ function Confetti({ visible }: { visible: boolean }) {
       pointerEvents="none"
     >
       {particles.map((p) => (
-        <ConfettiParticle key={p.id} {...p} />
+        <ConfettiParticle key={p.id} {...p} screenHeight={screenHeight} />
       ))}
     </View>
   );
@@ -335,8 +336,8 @@ export default function ModuleQuizScreen({
   const [containerWidth, setContainerWidth] = useState(SCREEN_WIDTH);
   const isSubmittingRef = useRef(false);
 
-  const horizontalScrollRef = useRef<ScrollView>(null);
-  const resultScrollRef = useRef<ScrollView>(null);
+  const horizontalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const resultScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const totalPages = Math.ceil(questions.length / PAGE_SIZE);
   const pageStart = currentPage * PAGE_SIZE;
@@ -731,7 +732,7 @@ export default function ModuleQuizScreen({
   ) {
     return (
       <View style={[styles.container, { paddingTop: insets.top }]}>
-        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <StatusBar barStyle="dark-content" />
         {renderHeader()}
         <View style={styles.centerBody}>
           <View style={styles.loadingCircle}>
@@ -761,7 +762,7 @@ export default function ModuleQuizScreen({
   if (phase === "grading") {
     return (
       <View style={[styles.immersiveGradingContainer, { paddingTop: insets.top }]}>
-        <StatusBar barStyle="dark-content" backgroundColor="#FFF" />
+        <StatusBar barStyle="dark-content" />
         <View style={styles.immersiveCenter}>
           <Animated.View
             style={[
@@ -789,7 +790,7 @@ export default function ModuleQuizScreen({
   if (phase === "error") {
     return (
       <View style={[styles.container, { paddingTop: insets.top }]}>
-        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <StatusBar barStyle="dark-content" />
         {renderHeader()}
         <View style={styles.centerBody}>
           <View style={styles.errorIconCircle}>
@@ -822,7 +823,7 @@ export default function ModuleQuizScreen({
   if (phase === "grading_error") {
     return (
       <View style={[styles.container, { paddingTop: insets.top }]}>
-        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <StatusBar barStyle="dark-content" />
         {renderHeader()}
         <View style={styles.centerBody}>
           <View style={styles.errorIconCircle}>
@@ -875,7 +876,7 @@ export default function ModuleQuizScreen({
 
     return (
       <View style={[styles.container, { paddingTop: insets.top }]}>
-        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <StatusBar barStyle="dark-content" />
         {renderHeader()}
 
         <ScrollView
@@ -1442,7 +1443,7 @@ export default function ModuleQuizScreen({
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
-      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+      <StatusBar barStyle="dark-content" />
       {renderHeader()}
 
       {/* Overall progress bar */}

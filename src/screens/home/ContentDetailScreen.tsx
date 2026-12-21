@@ -20,7 +20,7 @@ import ModuleLanguageSelector from '../../components/content/ModuleLanguageSelec
 
 export default function ContentDetailScreen({ route, navigation }: any) {
   const insets = useSafeAreaInsets();
-  const mainScrollRef = useRef<ScrollView>(null);
+  const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [expanded, setExpanded] = useState<string | null>('core');
   const [lang, setLang] = useState<string>('en');

@@ -399,7 +399,7 @@ export default function ContentLibraryScreen() {
 					ListHeaderComponent={
 						q && filteredCategories.length > 0 ? (
 							<Text style={styles.sectionLabel}>FOLDERS</Text>
-						) : null
+						) : undefined
 					}
 					ListFooterComponent={
 						matchedFiles.length > 0 ? (
@@ -407,10 +407,10 @@ export default function ContentLibraryScreen() {
 								<Text style={styles.sectionLabel}>FILES</Text>
 								{matchedFiles.map((f) => renderFileRow(f, folderNameOf(f.category_id)))}
 							</View>
-						) : null
+						) : undefined
 					}
 					ListEmptyComponent={
-						matchedFiles.length > 0 ? null : (
+						matchedFiles.length > 0 ? undefined : (
 							<View style={styles.emptyContainer}>
 								<Text style={styles.emptyText}>
 									{q ? "No folders or files found" : "No folders found"}

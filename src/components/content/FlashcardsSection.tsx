@@ -6,14 +6,11 @@ import {
   TouchableOpacity,
   Animated,
   PanResponder,
-  Dimensions,
+  useWindowDimensions,
   ScrollView,
   ActivityIndicator,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-
-const SCREEN_WIDTH = Dimensions.get("window").width;
-const SWIPE_THRESHOLD = 0.25 * SCREEN_WIDTH;
 
 interface Flashcard {
   heading: string;
@@ -39,6 +36,10 @@ export default function FlashcardsSection({
   lang = "en",
   isTranslating = false,
 }: Props) {
+  const { width: screenWidth } = useWindowDimensions();
+  const screenWidthRef = useRef(screenWidth);
+  screenWidthRef.current = screenWidth;
+
   const [cardIdx, setCardIdx] = useState(0);
 
   const cards = flashcardData ?? [];
@@ -75,9 +76,10 @@ export default function FlashcardsSection({
   };
 
   const animateToCard = (direction: -1 | 1, newIdx: number) => {
+    const currentWidth = screenWidthRef.current;
     Animated.parallel([
       Animated.timing(position, {
-        toValue: direction * -SCREEN_WIDTH,
+        toValue: direction * -currentWidth,
         duration: 180,
         useNativeDriver: true,
       }),
@@ -90,7 +92,7 @@ export default function FlashcardsSection({
       setCardIdx(newIdx);
       cardIdxRef.current = newIdx;
       // Incoming card starts on the opposite side
-      position.setValue(direction * SCREEN_WIDTH);
+      position.setValue(direction * currentWidth);
       Animated.parallel([
         Animated.spring(position, {
           toValue: 0,
@@ -132,11 +134,12 @@ export default function FlashcardsSection({
       onPanResponderRelease: (_, gs) => {
         const idx = cardIdxRef.current;
         const tot = totalRef.current;
-        if (gs.dx > SWIPE_THRESHOLD) {
+        const swipeThreshold = 0.25 * screenWidthRef.current;
+        if (gs.dx > swipeThreshold) {
           // Swiped RIGHT → go to PREVIOUS card (card exits RIGHT, new enters from LEFT)
           if (idx > 0) animateToCard(-1, idx - 1);
           else handleResetCard();
-        } else if (gs.dx < -SWIPE_THRESHOLD) {
+        } else if (gs.dx < -swipeThreshold) {
           // Swiped LEFT → go to NEXT card (card exits LEFT, new enters from RIGHT)
           if (idx < tot - 1) animateToCard(1, idx + 1);
           else handleResetCard();

@@ -6,7 +6,6 @@ import {
   StyleSheet,
   Animated,
   StatusBar,
-  Dimensions,
   Modal,
   BackHandler,
   Platform,
@@ -27,8 +26,6 @@ import LeaderboardTab from "./tabs/LeaderboardTab";
 import BadgesTab from "./tabs/BadgesTab";
 import ProfileTab from "./tabs/ProfileTab";
 import { eventBus } from "../../../utils/EventBus";
-
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 
 type Tab = "sprints" | "leaderboard" | "badges" | "profile";
 
@@ -204,7 +201,7 @@ export default function GamificationHubScreen() {
 
   return (
     <View style={styles.root}>
-      <StatusBar barStyle="dark-content" backgroundColor={GC.surface} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Animated entry wrapper */}
       <Animated.View

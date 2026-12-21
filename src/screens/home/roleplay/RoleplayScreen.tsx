@@ -296,7 +296,7 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 						padding: 24,
 					},
 				]}>
-				<StatusBar barStyle="dark-content" backgroundColor="#F8FAFC" />
+				<StatusBar barStyle="dark-content" />
 				<MaterialCommunityIcons
 					name="lock-outline"
 					size={54}
@@ -347,7 +347,7 @@ export default function RoleplayScreen({ navigation }: { navigation: any }) {
 
 	return (
 		<SafeAreaView style={styles.safeArea}>
-			<StatusBar barStyle="dark-content" backgroundColor="#F8FAFC" />
+			<StatusBar barStyle="dark-content" />
 
 			{/* Navigation Header */}
 			<View style={styles.header}>

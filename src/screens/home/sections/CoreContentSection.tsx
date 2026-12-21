@@ -5,7 +5,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   ScrollView,
-  Dimensions,
+  useWindowDimensions,
   ActivityIndicator,
   Alert,
   Image,
@@ -42,9 +42,6 @@ import {
   type SubHeading,
   type TableData,
 } from "../../../utils/playbookParser";
-
-const SCREEN_WIDTH = Dimensions.get("window").width;
-const SCREEN_HEIGHT = Dimensions.get("window").height;
 
 // ─── Media Players ────────────────────────────────────────────────────────────
 
@@ -182,6 +179,7 @@ function ZoomableImageModal({
   description: string;
   onClose: () => void;
 }) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
   const translateX = useSharedValue(0);
@@ -230,8 +228,8 @@ function ZoomableImageModal({
   const panGesture = Gesture.Pan()
     .onUpdate((e) => {
       if (scale.value > 1) {
-        const maxX = ((SCREEN_WIDTH - 24) * (scale.value - 1)) / 2;
-        const maxY = (SCREEN_HEIGHT * 0.72 * (scale.value - 1)) / 2;
+        const maxX = ((screenWidth - 24) * (scale.value - 1)) / 2;
+        const maxY = (screenHeight * 0.72 * (scale.value - 1)) / 2;
         translateX.value = Math.max(
           -maxX,
           Math.min(maxX, savedTranslateX.value + e.translationX),
@@ -338,8 +336,8 @@ function ZoomableImageModal({
                 source={{ uri: imageUri }}
                 style={[
                   {
-                    width: SCREEN_WIDTH - 24,
-                    height: SCREEN_HEIGHT * 0.72,
+                    width: screenWidth - 24,
+                    height: screenHeight * 0.72,
                   },
                   animatedStyle,
                 ]}
@@ -383,6 +381,7 @@ function MediaImageView({ media }: { media: MediaItem }) {
     () => normalizeImageUri(resolved.url || media.src),
     [resolved.url, media.src],
   );
+  const { width: screenWidth } = useWindowDimensions();
   const [attempt, setAttempt] = useState(0);
   // Retries bypass any cached failure by changing the URL's query string
   const imageUri = useMemo(() => {
@@ -454,7 +453,7 @@ function MediaImageView({ media }: { media: MediaItem }) {
 
   const imageHeight = Math.min(
     360,
-    Math.max(120, Math.round((SCREEN_WIDTH - 92) / aspectRatio)),
+    Math.max(120, Math.round((screenWidth - 92) / aspectRatio)),
   );
 
   return (
@@ -1109,8 +1108,6 @@ function MediaEmbedView({ media }: { media: MediaItem }) {
 
 // ─── Table renderer ───────────────────────────────────────────────────────────
 
-const AVAILABLE_TABLE_WIDTH = Math.max(260, SCREEN_WIDTH - 70);
-
 function getMaxWordLength(texts: string[]): number {
   let maxLen = 0;
   for (const t of texts) {
@@ -1122,7 +1119,7 @@ function getMaxWordLength(texts: string[]): number {
   return maxLen;
 }
 
-function computeTableLayout(table: TableData): {
+function computeTableLayout(table: TableData, availableTableWidth: number): {
   colWidths: number[];
   needsHorizontalScroll: boolean;
 } {
@@ -1158,13 +1155,13 @@ function computeTableLayout(table: TableData): {
 
   const minSum = minWordWidths.reduce((a, b) => a + b, 0);
 
-  if (numCols <= 3 && minSum <= AVAILABLE_TABLE_WIDTH) {
-    const extraSpace = AVAILABLE_TABLE_WIDTH - minSum;
+  if (numCols <= 3 && minSum <= availableTableWidth) {
+    const extraSpace = availableTableWidth - minSum;
     const totalWeight = rawWeights.reduce((a, b) => a + b, 0);
     const colWidths = minWordWidths.map((minW, i) =>
       Math.floor(minW + (rawWeights[i] / totalWeight) * extraSpace),
     );
-    const diff = AVAILABLE_TABLE_WIDTH - colWidths.reduce((a, b) => a + b, 0);
+    const diff = availableTableWidth - colWidths.reduce((a, b) => a + b, 0);
     if (diff > 0) colWidths[colWidths.length - 1] += diff;
 
     return {
@@ -1181,14 +1178,16 @@ function computeTableLayout(table: TableData): {
   const totalWidth = colWidths.reduce((a, b) => a + b, 0);
   return {
     colWidths,
-    needsHorizontalScroll: totalWidth > AVAILABLE_TABLE_WIDTH,
+    needsHorizontalScroll: totalWidth > availableTableWidth,
   };
 }
 
 function PlaybookTable({ table }: { table: TableData }) {
+  const { width: screenWidth } = useWindowDimensions();
+  const availableTableWidth = Math.max(260, screenWidth - 70);
   const { colWidths, needsHorizontalScroll } = useMemo(
-    () => computeTableLayout(table),
-    [table],
+    () => computeTableLayout(table, availableTableWidth),
+    [table, availableTableWidth],
   );
 
   const tableContent = (

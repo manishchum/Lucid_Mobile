@@ -199,7 +199,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const ACCOUNT_STATUS_CHECK_INTERVAL_MS = 15 * 60 * 1000;
   const lastCheckedAtRef = useRef<number>(0);
-  const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  const appStateRef = useRef<AppStateStatus>(AppState.currentState as AppStateStatus);
   const selectedCountryRef = useRef<CountryItem>(initialCountry);
   const cachedUserRef = useRef<CachedUser | null>(cachedUser);
   const isLoggedInRef = useRef<boolean>(false);

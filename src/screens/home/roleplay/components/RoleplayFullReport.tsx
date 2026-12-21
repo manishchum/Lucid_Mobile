@@ -110,7 +110,7 @@ export default function RoleplayFullReport({ route, navigation }: { route: any; 
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
-      <StatusBar barStyle="dark-content" backgroundColor={rp.color.bg} />
+      <StatusBar barStyle="dark-content" />
       {/* A wash of the score's colour behind the header */}
       <LinearGradient colors={[tone.glow + "33", rp.color.bg]} style={styles.wash} pointerEvents="none" />
 

@@ -189,7 +189,7 @@ export default function RoleplayReportsTab({
   onOpenReport,
   onStart,
 }: Props) {
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const cardY = useRef<Record<string, number>>({});
   const handledDeepLink = useRef(false);
   const [openId, setOpenId] = useState<string | null>(null);

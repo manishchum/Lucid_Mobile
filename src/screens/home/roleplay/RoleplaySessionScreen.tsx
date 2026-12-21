@@ -13,7 +13,7 @@ import {
   ToastAndroid,
   Platform,
   Modal,
-  Dimensions,
+  useWindowDimensions,
   Linking,
   AccessibilityInfo,
 } from "react-native";
@@ -287,7 +287,7 @@ export default function RoleplaySessionScreen({
   // Captions are opt-in: off at the start of every session.
   const [captionsOn, setCaptionsOn] = useState(false);
   const captionTimerRef = useRef<any>(null);
-  const captionScrollRef = useRef<ScrollView>(null);
+  const captionScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const transcriptRef = useRef<TranscriptEntry[]>([]);
@@ -307,7 +307,7 @@ export default function RoleplaySessionScreen({
   const turnHadAudioRef = useRef(false);
   const userSpeakingTimerRef = useRef<any>(null);
 
-  const { width: winWidth, height: winHeight } = Dimensions.get("window");
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
   // Caption size follows screen width (15-20 px) and still honours the user's system font scale.
   const captionFontSize = Math.round(Math.min(20, Math.max(15, winWidth * 0.043)));
 
@@ -1093,7 +1093,7 @@ export default function RoleplaySessionScreen({
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
+      <StatusBar barStyle="light-content" />
 
       <View
         style={[

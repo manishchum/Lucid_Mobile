@@ -7,7 +7,6 @@ import {
   ScrollView,
   Animated,
   Modal,
-  Dimensions,
   StatusBar,
   Platform,
   Easing,
@@ -26,8 +25,6 @@ import CodeBreakerDrill from "./drills/CodeBreakerDrill";
 import AuditSpotterDrill from "./drills/AuditSpotterDrill";
 import SpeedRunDrill from "./drills/SpeedRunDrill";
 import { eventBus } from "../../../utils/EventBus";
-
-const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
 const DRILL_LABELS: Record<string, { label: string; icon: string; color: string }> = {
   VIBE_CHECK: { label: "Vibe Check", icon: "head-heart-outline", color: "#8B5CF6" },
@@ -188,7 +185,7 @@ export default function DrillPlayerScreen() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
-      <StatusBar barStyle="dark-content" backgroundColor={GC.bg} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header */}
       <View style={styles.header}>

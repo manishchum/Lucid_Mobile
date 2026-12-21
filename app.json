@@ -6,12 +6,6 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#FFFFFF"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.workfloww.lucidmobile",
@@ -39,7 +33,6 @@
       },
       "package": "com.workfloww.lucidmobile",
       "googleServicesFile": "./google-services.json",
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.ACCESS_NETWORK_STATE",
@@ -90,10 +83,11 @@
         "expo-build-properties",
         {
           "ios": {
-            "useFrameworks": "static"
+            "useFrameworks": "dynamic"
           }
         }
       ],
+      "./plugins/withAndroidProguard",
       "@react-native-firebase/app",
       "@react-native-firebase/auth",
       "expo-screen-orientation",
@@ -111,14 +105,23 @@
       "expo-secure-store",
       "expo-sharing",
       "expo-status-bar",
-      "expo-splash-screen",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#FFFFFF"
+        }
+      ],
       "expo-audio",
       [
         "expo-camera",
         {
           "cameraPermission": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent."
         }
-      ]
+      ],
+      "expo-observe",
+      "expo-asset"
     ],
     "extra": {
       "eas": {

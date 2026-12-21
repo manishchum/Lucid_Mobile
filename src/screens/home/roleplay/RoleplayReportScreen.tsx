@@ -94,7 +94,7 @@ function QuickReport({ route, navigation }: { route: any; navigation: any }) {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "bottom"]}>
-      <StatusBar barStyle="dark-content" backgroundColor={rp.color.bg} />
+      <StatusBar barStyle="dark-content" />
 
       <ScrollView
         contentContainerStyle={styles.content}
