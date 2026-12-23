@@ -23,6 +23,7 @@ import RefreshSpinner from "../../components/pullToRefresh/RefreshSpinner";
 import SignOutModal from "../../components/modals/SignOutModal";
 import { toE164Phone } from "../../utils/countries";
 import { maskPhone } from "../../utils/sanitizer";
+import { openPrivacyPolicy } from "../../utils/legalLinks";
 
 export default function ProfileScreen() {
   const { phoneNumber, selectedCountry, cachedUser, logout } = useAuth();
@@ -299,8 +300,9 @@ export default function ProfileScreen() {
             color="#64748B"
           />
           <Text style={styles.adminNoticeText}>
-            Profile details are managed by your administrator. Contact admin to
-            update information.
+            Your account, profile details, and account deletion are managed by
+            your organization's administrator. Contact your admin to update or
+            delete your account.
           </Text>
         </View>
 
@@ -316,6 +318,14 @@ export default function ProfileScreen() {
 
         {/* Version Footer */}
         <View style={styles.versionFooter}>
+          <TouchableOpacity
+            onPress={() => openPrivacyPolicy()}
+            activeOpacity={0.7}
+            accessibilityRole="link"
+            style={styles.privacyPolicyBtn}
+          >
+            <Text style={styles.privacyPolicyText}>Privacy Policy</Text>
+          </TouchableOpacity>
           <Text style={styles.versionText}>
             Version {Constants.expoConfig?.version ?? "1.0.0"}
           </Text>
@@ -494,6 +504,16 @@ const styles = StyleSheet.create({
     marginTop: 24,
     alignItems: "center",
     justifyContent: "center",
+    gap: 8,
+  },
+  privacyPolicyBtn: {
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+  },
+  privacyPolicyText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#4F46E5",
   },
   versionText: {
     fontSize: 12,
@@ -518,6 +538,42 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "600",
     color: "#EF4444",
+  },
+  manageAccountContainer: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    alignItems: "center",
+  },
+  manageAccountToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    gap: 4,
+  },
+  manageAccountToggleText: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#94A3B8",
+  },
+  deleteAccountButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "100%",
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    marginTop: 6,
+    borderRadius: 12,
+    backgroundColor: "#FFF5F5",
+    borderWidth: 1,
+    borderColor: "#FECACA",
+  },
+  deleteAccountText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#DC2626",
   },
 
   header: {
