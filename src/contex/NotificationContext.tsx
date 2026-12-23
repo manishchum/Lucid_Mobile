@@ -11,6 +11,7 @@ import {
   AppState,
   AppStateStatus,
   Animated,
+  PermissionsAndroid,
   Platform,
   StyleSheet,
   Text,
@@ -21,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
   getMessaging,
+  hasPermission,
   requestPermission,
   registerDeviceForRemoteMessages,
   getToken,
@@ -76,6 +78,8 @@ interface NotificationContextType {
   notifications: Notification[];
   unreadCount: number;
   isLoading: boolean;
+  hasNotificationPermission: boolean;
+  requestNotificationPermission: () => Promise<boolean>;
   fetchNotifications: () => Promise<void>;
   markAsRead: (id: string) => Promise<void>;
   markAllAsRead: () => Promise<void>;
@@ -100,6 +104,8 @@ export const NotificationProvider = ({
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  const [hasNotificationPermission, setHasNotificationPermission] =
+    useState(false);
   const [toast, setToast] = useState<{
     title: string;
     message: string;
@@ -332,56 +338,104 @@ export const NotificationProvider = ({
     }
   };
 
-  // Request FCM Permission and Register token
-  const setupFCM = async () => {
+  const registerFCMToken = useCallback(
+    async (messagingInstance: any) => {
+      await registerDeviceForRemoteMessages(messagingInstance).catch(() => null);
+
+      // Configure High Importance Notification Channel for Android 8.0+
+      if (
+        Platform.OS === "android" &&
+        (messagingInstance as any).createNotificationChannel
+      ) {
+        try {
+          await (messagingInstance as any).createNotificationChannel({
+            id: "lucid_high_importance_channel",
+            name: "Lucid System Alerts",
+            description:
+              "High priority notification tray alerts for assigned sprints and tasks",
+            importance: 4, // High importance (sound + status tray popup)
+            sound: "default",
+            vibration: true,
+          });
+          logger.info("[FCM] Android High Importance Channel created.");
+        } catch (chanErr) {
+          logger.warn("[FCM] Channel creation warning:", chanErr);
+        }
+      }
+
+      const fcmToken = await getToken(messagingInstance).catch(() => null);
+      if (fcmToken) {
+        logger.info("[FCM] Obtained token:", maskToken(fcmToken));
+        await apiFetch(`${API_BASE_URL}/notifications/register-token`, {
+          method: "POST",
+          userId: cachedUser?.userId,
+          body: JSON.stringify({ fcm_token: fcmToken }),
+        });
+      }
+    },
+    [cachedUser?.userId],
+  );
+
+  // Silent check on launch — never triggers an OS prompt before onboarding
+  const syncExistingFCM = useCallback(async () => {
+    if (!isMessagingSupported) return;
+    try {
+      const messagingInstance = getMessaging();
+      let granted = false;
+      if (Platform.OS === "android" && Number(Platform.Version) >= 33) {
+        granted = await PermissionsAndroid.check(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+        );
+      } else {
+        const status = await hasPermission(messagingInstance);
+        granted =
+          status === AuthorizationStatus.AUTHORIZED ||
+          status === AuthorizationStatus.PROVISIONAL;
+      }
+      setHasNotificationPermission(granted);
+      if (granted) {
+        await registerFCMToken(messagingInstance);
+      }
+    } catch (error) {
+      logger.warn("[FCM] Silent permission check warning:", error);
+    }
+  }, [registerFCMToken]);
+
+  // Explicit permission prompt triggered by OnboardingScreen or HomeScreen re-prompt
+  const requestNotificationPermission = useCallback(async (): Promise<boolean> => {
     if (!isMessagingSupported) {
       logger.info(
         "[FCM] Skipping setup since native Firebase Messaging is not supported/installed.",
       );
-      return;
+      return false;
     }
     try {
+      let androidGranted = true;
+      if (Platform.OS === "android" && Number(Platform.Version) >= 33) {
+        const res = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+        );
+        androidGranted = res === PermissionsAndroid.RESULTS.GRANTED;
+      }
+
       const messagingInstance = getMessaging();
       const authStatus = await requestPermission(messagingInstance);
       const enabled =
-        authStatus === AuthorizationStatus.AUTHORIZED ||
-        authStatus === AuthorizationStatus.PROVISIONAL;
+        androidGranted &&
+        (authStatus === AuthorizationStatus.AUTHORIZED ||
+          authStatus === AuthorizationStatus.PROVISIONAL);
 
+      setHasNotificationPermission(enabled);
       if (enabled) {
         logger.info("[FCM] Notification permission granted.");
-        await registerDeviceForRemoteMessages(messagingInstance).catch(() => null);
-
-        // Configure High Importance Notification Channel for Android 8.0+
-        if (Platform.OS === "android" && (messagingInstance as any).createNotificationChannel) {
-          try {
-            await (messagingInstance as any).createNotificationChannel({
-              id: "lucid_high_importance_channel",
-              name: "Lucid System Alerts",
-              description: "High priority notification tray alerts for assigned sprints and tasks",
-              importance: 4, // High importance (sound + status tray popup)
-              sound: "default",
-              vibration: true,
-            });
-            logger.info("[FCM] Android High Importance Channel created.");
-          } catch (chanErr) {
-            logger.warn("[FCM] Channel creation warning:", chanErr);
-          }
-        }
-
-        const fcmToken = await getToken(messagingInstance).catch(() => null);
-        if (fcmToken) {
-          logger.info("[FCM] Obtained token:", maskToken(fcmToken));
-          await apiFetch(`${API_BASE_URL}/notifications/register-token`, {
-            method: "POST",
-            userId: cachedUser?.userId,
-            body: JSON.stringify({ fcm_token: fcmToken }),
-          });
-        }
+        await registerFCMToken(messagingInstance);
       }
+      return enabled;
     } catch (error) {
-      console.error("[FCM] Setup failed:", error);
+      console.error("[FCM] Permission request failed:", error);
+      return false;
     }
-  };
+  }, [registerFCMToken]);
 
   // Listen to foreground FCM messages
   useEffect(() => {
@@ -756,7 +810,7 @@ export const NotificationProvider = ({
       handleAppStateChange,
     );
 
-    setupFCM();
+    syncExistingFCM();
     if (!authMeData?.notifications?.items) {
       fetchNotifications();
     }
@@ -779,6 +833,8 @@ export const NotificationProvider = ({
         notifications,
         unreadCount,
         isLoading,
+        hasNotificationPermission,
+        requestNotificationPermission,
         fetchNotifications,
         markAsRead,
         markAllAsRead,

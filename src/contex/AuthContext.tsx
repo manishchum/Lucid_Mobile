@@ -13,6 +13,7 @@ import {
   ApiError,
   AuthMeResponse,
   WS_BASE_URL,
+  clearInFlightRequests,
   getAuthMe,
   getFirebaseToken,
   refreshFirebaseToken,
@@ -93,6 +94,10 @@ interface AuthContextType {
   authMeData: AuthMeResponse | null;
   sessionStatus: SessionStatus;
   forcedLogoutReason: ForcedLogoutReason;
+  hasCompletedOnboarding: boolean;
+  notificationsSkipped: boolean;
+  completeOnboarding: (options?: { notificationsSkipped?: boolean }) => Promise<void>;
+  clearNotificationsSkipped: () => Promise<void>;
   clearForcedLogoutReason: () => void;
   setPhoneNumber: (phone: string) => void;
   sendOTP: (
@@ -115,6 +120,37 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const CACHED_USER_KEY = "@auth_cached_user";
 const PHONE_NUMBER_KEY = "@auth_phone_number";
 const COUNTRY_CODE_KEY = "@auth_country_code";
+const ONBOARDING_COMPLETED_USERS_KEY = "@onboarding_completed_users";
+const NOTIFICATIONS_SKIPPED_USERS_KEY = "@notifications_skipped_users";
+
+function readUserFlagMap(key: string): Record<string, boolean> {
+  return appStorage.getObject<Record<string, boolean>>(key) ?? {};
+}
+
+async function readUserFlagMapAsync(key: string): Promise<Record<string, boolean>> {
+  const syncMap = appStorage.getObject<Record<string, boolean>>(key);
+  if (syncMap) return syncMap;
+  try {
+    const raw = await AsyncStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, boolean>;
+      appStorage.setObject(key, parsed);
+      return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+async function writeUserFlag(key: string, userId: string, value: boolean): Promise<void> {
+  const map = await readUserFlagMapAsync(key);
+  if (value) {
+    map[userId] = true;
+  } else {
+    delete map[userId];
+  }
+  appStorage.setObject(key, map);
+  await AsyncStorage.setItem(key, JSON.stringify(map)).catch(() => {});
+}
 
 function mapEmployeeDataToCachedUser(
   emp: any,
@@ -176,6 +212,43 @@ function mapApiErrorToForcedReason(
   return null;
 }
 
+function getFriendlyVerifyOtpErrorMessage(error: any): string {
+  const code = typeof error?.code === "string" ? error.code : "";
+  const rawMsg = typeof error?.message === "string" ? error.message : "";
+
+  if (code.startsWith("auth/") || rawMsg.startsWith("[auth/")) {
+    switch (code) {
+      case "auth/network-request-failed":
+        return "Network error. Please check your internet connection and try again.";
+      case "auth/too-many-requests":
+        return "Too many sign-in attempts. Please wait a moment and try again.";
+      case "auth/user-disabled":
+        return "This account has been disabled. Please contact support.";
+      case "auth/invalid-custom-token":
+      case "auth/custom-token-mismatch":
+        return "Unable to complete sign-in. Please request a new OTP and try again.";
+      default:
+        return "We couldn't sign you in right now. Please try again in a moment.";
+    }
+  }
+
+  if (error instanceof ApiError && rawMsg) {
+    return rawMsg;
+  }
+
+  const lower = rawMsg.toLowerCase();
+  if (
+    lower.includes("network request failed") ||
+    lower.includes("failed to fetch") ||
+    lower.includes("timed out") ||
+    lower.includes("aborted")
+  ) {
+    return "Network error. Please check your connection and try again.";
+  }
+
+  return "Something went wrong while verifying your code. Please try again.";
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -196,6 +269,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>("unknown");
   const [forcedLogoutReason, setForcedLogoutReason] =
     useState<ForcedLogoutReason>(null);
+  const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(() => {
+    const initialUid = cachedUser?.userId;
+    if (!initialUid) return false;
+    return Boolean(readUserFlagMap(ONBOARDING_COMPLETED_USERS_KEY)[initialUid]);
+  });
+  const [notificationsSkipped, setNotificationsSkipped] = useState<boolean>(() => {
+    const initialUid = cachedUser?.userId;
+    if (!initialUid) return false;
+    return Boolean(readUserFlagMap(NOTIFICATIONS_SKIPPED_USERS_KEY)[initialUid]);
+  });
 
   const ACCOUNT_STATUS_CHECK_INTERVAL_MS = 15 * 60 * 1000;
   const lastCheckedAtRef = useRef<number>(0);
@@ -205,6 +288,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const isLoggedInRef = useRef<boolean>(false);
   const sessionStatusRef = useRef<SessionStatus>("unknown");
   const isSigningInRef = useRef<boolean>(false);
+  const isUserInitiatedLogoutRef = useRef<boolean>(false);
   const isHandlingForcedLogoutRef = useRef<boolean>(false);
   const revalidateInFlightRef = useRef<Promise<boolean> | null>(null);
   const forcedLogoutReasonRef = useRef<ForcedLogoutReason>(null);
@@ -248,6 +332,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       setCachedUserState(nextUser);
       appStorage.setObject(CACHED_USER_KEY, nextUser);
 
+      if (nextUser.userId) {
+        const [onboardingMap, skippedMap] = await Promise.all([
+          readUserFlagMapAsync(ONBOARDING_COMPLETED_USERS_KEY),
+          readUserFlagMapAsync(NOTIFICATIONS_SKIPPED_USERS_KEY),
+        ]);
+        setHasCompletedOnboarding(Boolean(onboardingMap[nextUser.userId]));
+        setNotificationsSkipped(Boolean(skippedMap[nextUser.userId]));
+      }
+
       if (nextUser.phone) {
         const parsed = parseE164Phone(
           nextUser.phone,
@@ -286,12 +379,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       authWsRef.current = null;
     }
 
-    try {
-      await signOut(getAuth()).catch((err) => {
-        logger.warn("[Auth] Firebase signOut warning:", err);
-      });
-    } catch {}
-
+    // Flip auth state and clear in-flight requests BEFORE Firebase signOut()
+    // so unmounting screens / straggler 401s don't trigger a false "Session Expired" modal.
     cachedUserRef.current = null;
     isLoggedInRef.current = false;
     sessionStatusRef.current = "unknown";
@@ -299,15 +388,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     setAuthMeData(null);
     setSessionStatus("unknown");
     setIsLoggedIn(false);
+    setHasCompletedOnboarding(false);
+    setNotificationsSkipped(false);
     setPhoneNumberState("");
     setOtpStep(false);
     appStorage.removeItem(PHONE_NUMBER_KEY);
     AsyncStorage.removeItem(PHONE_NUMBER_KEY).catch(() => {});
 
+    clearInFlightRequests();
+
+    try {
+      await signOut(getAuth()).catch((err) => {
+        logger.warn("[Auth] Firebase signOut warning:", err);
+      });
+    } catch {}
+
     await purgeAllMobileLocalCache();
   }, []);
 
   const logout = useCallback(async () => {
+    isUserInitiatedLogoutRef.current = true;
+    forcedLogoutReasonRef.current = null;
+    setForcedLogoutReason(null);
     try {
       logger.info("[Auth] Logging out from Firebase and purging local caches...");
       await performLogoutInternal();
@@ -338,6 +440,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     setForcedLogoutReason(null);
   }, []);
 
+  const completeOnboarding = useCallback(
+    async (options?: { notificationsSkipped?: boolean }) => {
+      const uid = cachedUserRef.current?.userId;
+      setHasCompletedOnboarding(true);
+      const skipped = Boolean(options?.notificationsSkipped);
+      setNotificationsSkipped(skipped);
+      if (uid) {
+        await Promise.all([
+          writeUserFlag(ONBOARDING_COMPLETED_USERS_KEY, uid, true),
+          writeUserFlag(NOTIFICATIONS_SKIPPED_USERS_KEY, uid, skipped),
+        ]);
+      }
+    },
+    [],
+  );
+
+  const clearNotificationsSkipped = useCallback(async () => {
+    const uid = cachedUserRef.current?.userId;
+    setNotificationsSkipped(false);
+    if (uid) {
+      await writeUserFlag(NOTIFICATIONS_SKIPPED_USERS_KEY, uid, false);
+    }
+  }, []);
+
   const hydrateFromAuthMe = useCallback(
     async (me: AuthMeResponse, firebaseUid?: string) => {
       setAuthMeData(me);
@@ -362,6 +488,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
             null,
         });
       }
+      isUserInitiatedLogoutRef.current = false;
       sessionStatusRef.current = "verified";
       setSessionStatus("verified");
       isLoggedInRef.current = true;
@@ -390,6 +517,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       const runValidation = async (): Promise<boolean> => {
+        if (isUserInitiatedLogoutRef.current) {
+          return false;
+        }
         const currentFbUser = getAuth().currentUser;
         if (!currentFbUser) {
           return false;
@@ -501,6 +631,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
             cachedUserRef.current = parsedUser;
             setCachedUserState(parsedUser);
             appStorage.setObject(CACHED_USER_KEY, parsedUser);
+            if (parsedUser.userId) {
+              const [onboardingMap, skippedMap] = await Promise.all([
+                readUserFlagMapAsync(ONBOARDING_COMPLETED_USERS_KEY),
+                readUserFlagMapAsync(NOTIFICATIONS_SKIPPED_USERS_KEY),
+              ]);
+              if (mounted) {
+                setHasCompletedOnboarding(Boolean(onboardingMap[parsedUser.userId]));
+                setNotificationsSkipped(Boolean(skippedMap[parsedUser.userId]));
+              }
+            }
             if (parsedUser.phone) {
               const parsedPhone = parseE164Phone(
                 parsedUser.phone,
@@ -640,6 +780,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         : toE164Phone(cleanLocal || raw, activeCountry);
 
       logger.info("[Auth] Verifying OTP via backend API for:", maskPhone(phone));
+      isUserInitiatedLogoutRef.current = false;
       const res = await verifyOtpApi(phone, otp);
       if (res.success && res.token) {
         isSigningInRef.current = true;
@@ -758,13 +899,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       return { success: false, message: "Invalid OTP code. Please try again." };
     } catch (error: any) {
       logger.error("[Auth] OTP Verification Error:", error);
-      const msg: string = error?.message || "Invalid OTP code.";
+      const rawMsg: string = error?.message || "Invalid OTP code.";
       const isInvalidated =
-        msg.includes("invalidated") ||
-        msg.includes("Too many failed") ||
-        msg.includes("EXPIRED");
+        rawMsg.includes("invalidated") ||
+        rawMsg.includes("Too many failed") ||
+        rawMsg.includes("EXPIRED");
       let remainingAttempts: number | undefined;
-      const match = msg.match(/(\d+)\s*attempts?\s*remaining/i);
+      const match = rawMsg.match(/(\d+)\s*attempts?\s*remaining/i);
       if (match) {
         remainingAttempts = parseInt(match[1], 10);
       } else if (isInvalidated) {
@@ -772,7 +913,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return {
         success: false,
-        message: msg,
+        message: getFriendlyVerifyOtpErrorMessage(error),
         remainingAttempts,
         isInvalidated,
       };
@@ -782,6 +923,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   // Global 401/403/WS session invalidation bus listener
   useEffect(() => {
     const unsubscribe = onSessionInvalid((reason: SessionInvalidReason) => {
+      if (!isLoggedInRef.current || isUserInitiatedLogoutRef.current) {
+        logger.debug(
+          "[Auth] Ignoring sessionEvents while logged out or signing out:",
+          reason,
+        );
+        return;
+      }
       logger.warn("[Auth] sessionEvents — received invalid session:", reason);
       const mapped: Exclude<ForcedLogoutReason, null> =
         reason === "COMPANY_DEACTIVATED"
@@ -1024,6 +1172,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         authMeData,
         sessionStatus,
         forcedLogoutReason,
+        hasCompletedOnboarding,
+        notificationsSkipped,
+        completeOnboarding,
+        clearNotificationsSkipped,
         clearForcedLogoutReason,
         setPhoneNumber,
         sendOTP,

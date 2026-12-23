@@ -1,6 +1,7 @@
 // Auth Routes
 export const AUTH_ROUTES = {
   LOGIN: "Login",
+  ONBOARDING: "Onboarding",
 } as const;
 
 // App Routes (Bottom Tab Navigation)
