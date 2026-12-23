@@ -5,7 +5,7 @@ import {
   useAudioRecorder as useExpoAudioRecorder,
   RecordingPresets,
 } from "expo-audio";
-import { Alert, Platform } from "react-native";
+import { Alert, Linking, Platform } from "react-native";
 
 export type AudioResult =
   | { success: true; uri: string; mimeType: string; durationMs?: number }
@@ -41,7 +41,10 @@ export function useAudioRecorder(): UseAudioRecorderReturn {
       Alert.alert(
         "Microphone permission needed",
         "Please enable microphone access in your device Settings to record audio.",
-        [{ text: "OK" }],
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Open Settings", onPress: () => Linking.openSettings().catch(() => {}) },
+        ],
       );
     } else {
       Alert.alert(

@@ -237,7 +237,12 @@ export class BotAudioQueue {
 
   private createEntry(uri: string): PoolEntry | null {
     try {
-      const player = createAudioPlayer({ uri });
+      // Keep the OS audio session / focus active across segments and silent gaps while the
+      // user speaks: on iOS, expo-audio deactivates AVAudioSession when a player finishes if
+      // keepAudioSessionActive is false, which suspends the concurrent AudioStream mic tap
+      // because AudioStream is not tracked in expo-audio's session-in-use check.
+      // release() frees the pooled players and releases the session when the call ends.
+      const player = createAudioPlayer({ uri }, { keepAudioSessionActive: true });
       player.volume = 1;
       const entry: PoolEntry = { player, seg: null };
       entry.subscription = player.addListener("playbackStatusUpdate", (s: any) => this.onStatus(entry, s)) as any;

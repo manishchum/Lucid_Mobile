@@ -250,6 +250,7 @@ export default function VideoSection({
       return;
     }
 
+    let cancelled = false;
     const wasPlaying = isPlaying;
     const currentPosSec = positionMs > 0 ? positionMs / 1000 : 0;
 
@@ -259,18 +260,24 @@ export default function VideoSection({
     setIsTransitioning(true);
     setIsBuffering(true);
 
-    try {
-      if (wasPlaying) {
-        try {
-          player.pause();
-        } catch {}
-      }
-      player.replace(activeVideoUrl);
-    } catch (err) {
+    if (wasPlaying) {
+      try {
+        player.pause();
+      } catch {}
+    }
+
+    player.replaceAsync(activeVideoUrl).catch((err) => {
+      if (cancelled) return;
       console.warn("[VideoSection] Failed to replace video source:", err);
+      pendingWasPlayingRef.current = false;
+      pendingSeekPosRef.current = null;
       setIsTransitioning(false);
       setIsBuffering(false);
-    }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [activeVideoUrl, player]);
 
   // Auto-hide controls after 3s in fullscreen

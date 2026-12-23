@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import * as ImagePicker from "expo-image-picker";
-import { Alert, Platform } from "react-native";
+import { Alert, Linking, Platform } from "react-native";
 
 export type CameraResult =
   | { success: true; base64: string; uri: string; mimeType: string }
@@ -36,7 +36,10 @@ export function useCamera(): UseCameraReturn {
       Alert.alert(
         "Camera permission needed",
         "Please enable camera access in your device Settings to take photos.",
-        [{ text: "OK" }],
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Open Settings", onPress: () => Linking.openSettings().catch(() => {}) },
+        ],
       );
     } else {
       Alert.alert(
