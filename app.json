@@ -2,21 +2,22 @@
   "expo": {
     "name": "LucidX",
     "slug": "lucid-mobile",
-    "version": "1.4.8",
+    "version": "1.4.9",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "com.workfloww.lucidmobile",
       "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
         "UIBackgroundModes": [
           "audio"
         ],
-        "NSSpeechRecognitionUsageDescription": "Allow LucidX to recognize your speech.",
+        "NSSpeechRecognitionUsageDescription": "LucidX uses speech recognition to transcribe your spoken responses during AI roleplay practice and coaching drills.",
         "NSMicrophoneUsageDescription": "LucidX uses your microphone so the AI roleplay partner can hear you and score your practice conversation.",
         "NSCameraUsageDescription": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent.",
+        "NSPhotoLibraryUsageDescription": "LucidX accesses your photo library so you can crop and attach photos for training task submissions.",
         "ITSAppUsesNonExemptEncryption": false
       },
       "associatedDomains": [
@@ -25,7 +26,7 @@
       ]
     },
     "android": {
-      "versionCode": 39,
+      "versionCode": 40,
       "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
@@ -84,22 +85,31 @@
         {
           "ios": {
             "useFrameworks": "dynamic"
-          }
+          },
+          "android": {
+            "kotlinVersion": "2.4.0"
+    }
         }
       ],
       "./plugins/withAndroidProguard",
       "@react-native-firebase/app",
       "@react-native-firebase/auth",
       "expo-screen-orientation",
-      "expo-image-picker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "LucidX accesses your photo library so you can crop and attach photos for training task submissions.",
+          "cameraPermission": "LucidX uses your camera to take photos for training task submissions."
+        }
+      ],
       "@react-native-firebase/messaging",
       "expo-font",
       "expo-video",
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Allow LucidX to access your microphone for speech recognition.",
-          "speechRecognitionPermission": "Allow LucidX to recognize your speech."
+          "microphonePermission": "LucidX uses your microphone so the AI roleplay partner can hear you and score your practice conversation.",
+          "speechRecognitionPermission": "LucidX uses speech recognition to transcribe your spoken responses during AI roleplay practice and coaching drills."
         }
       ],
       "expo-secure-store",
@@ -121,7 +131,8 @@
         }
       ],
       "expo-observe",
-      "expo-asset"
+      "expo-asset",
+      "expo-web-browser"
     ],
     "extra": {
       "eas": {
