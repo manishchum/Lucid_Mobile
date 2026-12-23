@@ -3,17 +3,18 @@ import {
   View,
   Text,
   TouchableOpacity,
+  Pressable,
   TextInput,
   ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   Modal,
   StyleSheet,
   ActivityIndicator,
   Keyboard,
   FlatList,
+  StatusBar,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { LucidXLogo } from "../../../components/LucidXLogo";
 import { useAuth, ForcedLogoutReason } from "../../../contex/AuthContext";
 import styles from "./style";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -22,6 +23,7 @@ import NoInternetModal from "../../../components/networkModal/NetworkModal";
 import { logger } from "../../../utils/UnifiedLogger";
 import { friendlyError } from "../../../utils/friendlyError";
 import { maskPhone } from "../../../utils/sanitizer";
+import { openPrivacyPolicy } from "../../../utils/legalLinks";
 import {
   COUNTRIES,
   CountryItem,
@@ -100,8 +102,10 @@ export default function LoginScreen() {
   const [showNoInternet, setShowNoInternet] = useState(false);
   const [showCountryModal, setShowCountryModal] = useState(false);
   const [countryQuery, setCountryQuery] = useState("");
+  const [isInputFocused, setIsInputFocused] = useState(false);
   const insets = useSafeAreaInsets();
   const isOnline = useNetworkStatus();
+  const phoneInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -216,42 +220,74 @@ export default function LoginScreen() {
 
   return (
     <>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        style={[styles.container, { paddingTop: insets.top }]}
-      >
+      <StatusBar barStyle="light-content" />
+      <View style={styles.container}>
         <ScrollView
           contentContainerStyle={styles.scrollContent}
           bounces={false}
+          showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          automaticallyAdjustKeyboardInsets
         >
           {/* Header */}
-          <View style={styles.topSection}>
+          <View
+            style={[
+              styles.topSection,
+              {
+                paddingTop: insets.top + 16,
+                height: 248 + insets.top,
+              },
+            ]}
+          >
             <View style={styles.circle1} />
             <View style={styles.circle2} />
             <View style={styles.headerTextContainer}>
-              <Text style={styles.welcomeText}>Welcome to</Text>
-              <Text style={styles.brandName}>Lucid</Text>
+              <View style={styles.brandRow}>
+                <View style={styles.logoBadge}>
+                  <LucidXLogo size={26} variant="brand" />
+                </View>
+                <View>
+                  <Text style={styles.welcomeText}>Welcome to</Text>
+                  <Text style={styles.brandName}>Lucid</Text>
+                </View>
+              </View>
             </View>
           </View>
 
           {/* Form */}
-          <View style={styles.formCard}>
+          <View
+            style={[
+              styles.formCard,
+              { paddingBottom: Math.max(insets.bottom, 24) },
+            ]}
+          >
             <Text style={styles.title}>Sign In</Text>
-            <Text style={styles.subtitle}>Enter your mobile number</Text>
+            <Text style={styles.subtitle}>Enter your mobile number to continue</Text>
 
             <View style={styles.inputLabelRow}>
               <Text style={styles.label}>Phone Number</Text>
             </View>
 
-            <View style={[styles.inputContainer, error && styles.inputError]}>
+            <Pressable
+              style={[
+                styles.inputContainer,
+                isInputFocused && styles.inputFocused,
+                error ? styles.inputError : null,
+              ]}
+              onPress={() => {
+                if (!isLoading) {
+                  phoneInputRef.current?.focus();
+                }
+              }}
+            >
               <TouchableOpacity
                 style={styles.countryPicker}
                 onPress={() => !isLoading && setShowCountryModal(true)}
                 activeOpacity={0.7}
                 disabled={isLoading}
                 accessibilityRole="button"
-                accessibilityLabel="Select country dial code"
+                accessibilityLabel={`Selected country ${selectedCountry.name} ${selectedCountry.dialCode}. Tap to change`}
               >
                 <Text style={styles.flag}>{selectedCountry.flag}</Text>
                 <Text style={styles.countryCode}>{selectedCountry.dialCode}</Text>
@@ -265,16 +301,22 @@ export default function LoginScreen() {
               </TouchableOpacity>
 
               <TextInput
+                ref={phoneInputRef}
                 style={styles.input}
                 keyboardType="phone-pad"
+                textContentType="telephoneNumber"
+                autoComplete="tel"
                 value={phoneNumber}
                 onChangeText={handlePhoneChange}
+                onFocus={() => setIsInputFocused(true)}
+                onBlur={() => setIsInputFocused(false)}
                 maxLength={selectedCountry.maxDigits + 5}
                 placeholder="Enter phone number"
-                placeholderTextColor="#64748B"
+                placeholderTextColor="#94A3B8"
                 editable={!isLoading}
+                accessibilityLabel="Mobile phone number"
               />
-            </View>
+            </Pressable>
 
             {error ? (
               <View style={styles.errorContainer}>
@@ -313,9 +355,21 @@ export default function LoginScreen() {
                 </View>
               </TouchableOpacity>
             ) : null}
+
+            <Text style={styles.disclaimer}>
+              By continuing, you agree to our{" "}
+              <Text
+                style={styles.linkText}
+                onPress={() => openPrivacyPolicy()}
+                accessibilityRole="link"
+              >
+                Privacy Policy
+              </Text>
+              .
+            </Text>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </View>
 
       {/* Country Picker Modal */}
       <Modal
@@ -331,6 +385,7 @@ export default function LoginScreen() {
               { paddingBottom: Math.max(insets.bottom, 16) },
             ]}
           >
+            <View style={pickerStyles.handle} />
             <View style={pickerStyles.header}>
               <Text style={pickerStyles.headerTitle}>Select Country</Text>
               <TouchableOpacity
@@ -537,8 +592,16 @@ const pickerStyles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     maxHeight: "75%",
-    paddingTop: 18,
+    paddingTop: 10,
     paddingHorizontal: 20,
+  },
+  handle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#CBD5E1",
+    alignSelf: "center",
+    marginBottom: 14,
   },
   header: {
     flexDirection: "row",
