@@ -86,6 +86,7 @@ import AIAssistantSection from "../../components/content/AIAssistantSection";
 import { useFeatureGating, FEATURES } from "../../hooks/useFeatureGating";
 import { useModuleTranslation } from "../../hooks/useModuleTranslation";
 import ModuleLanguageSelector from "../../components/content/ModuleLanguageSelector";
+import TranslationRetryBanner from "../../components/content/TranslationRetryBanner";
 
 /**
  * StudioScreen
@@ -231,7 +232,7 @@ export default function StudioScreen({ navigation, route }: any) {
     }
   }, [refetch]);
 
-  const { isTranslating, translatedSections, translatedFlashcards } = useModuleTranslation(
+  const { isTranslating, translationError, retryTranslation, translatedSections, translatedFlashcards } = useModuleTranslation(
     processedModuleId || null,
     processedModule?.content ?? null,
     processedModule?.flashcard_data ?? null,
@@ -387,6 +388,11 @@ export default function StudioScreen({ navigation, route }: any) {
           </View>
         ) : (
         <View style={styles.accordionList}>
+          <TranslationRetryBanner
+            visible={translationError && !isTranslating && lang !== "en"}
+            isTranslating={isTranslating}
+            onRetry={retryTranslation}
+          />
           {/* Playbook — parses processedModule.content (HTML) into sections */}
           {showTextual && (
             <AnimatedSectionWrapper index={0}>
