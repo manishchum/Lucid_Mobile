@@ -98,3 +98,22 @@ export function pcm16ChunksToWavBase64(
 
   return uint8ArrayToBase64(outBytes);
 }
+
+/**
+ * Linear-interpolation resample of mono PCM16. Used when the device mic stream
+ * does not deliver the exact rate the realtime provider expects.
+ */
+export function resampleInt16(input: Int16Array, fromRate: number, toRate: number): Int16Array {
+  if (fromRate === toRate || input.length === 0) return input;
+  const outLen = Math.max(1, Math.round((input.length * toRate) / fromRate));
+  const out = new Int16Array(outLen);
+  const ratio = (input.length - 1) / Math.max(1, outLen - 1);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(i0 + 1, input.length - 1);
+    const frac = pos - i0;
+    out[i] = input[i0] + (input[i1] - input[i0]) * frac;
+  }
+  return out;
+}

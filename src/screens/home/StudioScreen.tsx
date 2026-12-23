@@ -13,7 +13,6 @@ import {
   Platform,
   Animated,
   LayoutAnimation,
-  UIManager,
   Easing,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -29,13 +28,6 @@ import PodcastSection from "./sections/PodcastSection";
 import FlashcardsSection from "../../components/content/FlashcardsSection";
 import RefreshSpinner from "../../components/pullToRefresh/RefreshSpinner";
 
-// Enable LayoutAnimation for Android
-if (
-  Platform.OS === "android" &&
-  UIManager.setLayoutAnimationEnabledExperimental
-) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 const AnimatedSectionWrapper = ({
   children,
@@ -94,6 +86,7 @@ import AIAssistantSection from "../../components/content/AIAssistantSection";
 import { useFeatureGating, FEATURES } from "../../hooks/useFeatureGating";
 import { useModuleTranslation } from "../../hooks/useModuleTranslation";
 import ModuleLanguageSelector from "../../components/content/ModuleLanguageSelector";
+import TranslationRetryBanner from "../../components/content/TranslationRetryBanner";
 
 /**
  * StudioScreen
@@ -118,7 +111,7 @@ import ModuleLanguageSelector from "../../components/content/ModuleLanguageSelec
  */
 export default function StudioScreen({ navigation, route }: any) {
   const insets = useSafeAreaInsets();
-  const mainScrollRef = useRef<ScrollView>(null);
+  const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [expanded, setExpanded] = useState<string | null>("core");
   const { cachedUser } = useAuth();
@@ -239,7 +232,7 @@ export default function StudioScreen({ navigation, route }: any) {
     }
   }, [refetch]);
 
-  const { isTranslating, translatedSections, translatedFlashcards } = useModuleTranslation(
+  const { isTranslating, translationError, retryTranslation, translatedSections, translatedFlashcards } = useModuleTranslation(
     processedModuleId || null,
     processedModule?.content ?? null,
     processedModule?.flashcard_data ?? null,
@@ -279,25 +272,18 @@ export default function StudioScreen({ navigation, route }: any) {
   }, [processedModule, isLoading, error]);
 
   const screenFade = useRef(new Animated.Value(0)).current;
-  const screenTranslateY = useRef(new Animated.Value(10)).current;
 
   useEffect(() => {
-    screenFade.setValue(0);
-    screenTranslateY.setValue(10);
-    Animated.parallel([
-      Animated.timing(screenFade, {
-        toValue: 1,
-        duration: 240,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(screenTranslateY, {
-        toValue: 0,
-        duration: 240,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
+    Animated.timing(screenFade, {
+      toValue: 1,
+      duration: 200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [screenFade]);
+
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [processedModuleId]);
 
   const toggle = (key: string) => {
@@ -329,49 +315,8 @@ export default function StudioScreen({ navigation, route }: any) {
     );
   }
 
-  // ── Loading ──
-  if (isLoading && !processedModule) {
-    return (
-      <View style={styles.main}>
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
-          {/* Header placeholder */}
-          <View style={[styles.topHeaderBar, { paddingHorizontal: 16, paddingTop: 16 }]}>
-            <View style={styles.backBtnRow}>
-              <MaterialCommunityIcons name="chevron-left" size={24} color="#CBD5E1" />
-              <Animated.View style={[styles.skeletonLineShort, { opacity: skeletonOpacity, width: 80, height: 14 }]} />
-            </View>
-            <Animated.View style={[styles.skeletonLineLong, { opacity: skeletonOpacity, width: "70%", height: 22, marginTop: 8 }]} />
-          </View>
-
-          {/* Tab buttons placeholder */}
-          <View style={{ paddingHorizontal: 16, marginTop: 12 }}>
-            <Animated.View style={[styles.skeletonTabsContainer, { opacity: skeletonOpacity }]}>
-              <View style={styles.skeletonTab} />
-              <View style={styles.skeletonTab} />
-              <View style={styles.skeletonTab} />
-            </Animated.View>
-          </View>
-
-          {/* Section rows placeholder */}
-          <View style={{ paddingHorizontal: 16, marginTop: 16 }}>
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <View key={idx} style={styles.skeletonSectionRow}>
-                <Animated.View style={[styles.skeletonIconBox, { opacity: skeletonOpacity }]} />
-                <View style={{ flex: 1, marginLeft: 12 }}>
-                  <Animated.View style={[styles.skeletonLineLong, { opacity: skeletonOpacity, width: "80%", height: 14, marginBottom: 6 }]} />
-                  <Animated.View style={[styles.skeletonLineShort, { opacity: skeletonOpacity, width: "40%", height: 10 }]} />
-                </View>
-                <Animated.View style={[styles.skeletonCircleSmall, { opacity: skeletonOpacity }]} />
-              </View>
-            ))}
-          </View>
-        </ScrollView>
-      </View>
-    );
-  }
-
   // ── Error ──
-  if (error) {
+  if (error && !processedModule) {
     return (
       <View style={[styles.loader, { paddingTop: 20 }]}>
         <MaterialCommunityIcons
@@ -385,7 +330,7 @@ export default function StudioScreen({ navigation, route }: any) {
     );
   }
 
-  // ── Full content view ──
+  // ── Full content view (header stays mounted while body swaps/loads) ──
   return (
     <View style={styles.main}>
       <ScrollView
@@ -397,7 +342,7 @@ export default function StudioScreen({ navigation, route }: any) {
           RefreshSpinner(refreshing, onRefresh)
         }
       >
-        <Animated.View style={{ flex: 1, opacity: screenFade, transform: [{ translateY: screenTranslateY }] }}>
+        <Animated.View style={{ flex: 1, opacity: screenFade }}>
         {/* ── Hero ── */}
         <View style={styles.hero}>
           <View style={styles.topHeaderBar}>
@@ -413,62 +358,41 @@ export default function StudioScreen({ navigation, route }: any) {
             <ModuleLanguageSelector selectedLang={lang} onSelectLang={setLang} />
           </View>
 
-          {/* <View style={styles.studioBadge}>
-            <MaterialCommunityIcons name="brush" size={14} color="#4F46E5" />
-            <Text style={styles.studioBadgeText}>Studio</Text>
-          </View> */}
-          {/* {sprintTitle ? (
-            <Text style={styles.sprintLabel}>{sprintTitle}</Text>
-          ) : null} */}
           <Text style={styles.heroTitle}>
             {processedModule?.title ?? moduleTitle}
           </Text>
           <Text style={styles.heroSubtitle}>
             {processedModule?.sprint_name
               ? processedModule.sprint_name
-              : "Deep dive into professional learning content."}
+              : sprintTitle || "Deep dive into professional learning content."}
           </Text>
-
-          {/* Feature badge pills — shown based on what the API returned
-          {processedModule && (
-            <View style={styles.metaRow}>
-              {processedModule.content && (
-                <View style={styles.metaBadge}>
-                  <MaterialCommunityIcons name="book-open-variant" size={13} color="#4F46E5" />
-                  <Text style={styles.metaText}>Core Content</Text>
-                </View>
-              )}
-              {processedModule.audio_url && (
-                <View style={styles.metaBadge}>
-                  <MaterialCommunityIcons name="headphones" size={13} color="#4F46E5" />
-                  <Text style={styles.metaText}>Podcast</Text>
-                </View>
-              )}
-              {processedModule.video_url && (
-                <View style={styles.metaBadge}>
-                  <MaterialCommunityIcons name="play-circle-outline" size={13} color="#4F46E5" />
-                  <Text style={styles.metaText}>Video</Text>
-                </View>
-              )}
-              {processedModule.flashcard_data && processedModule.flashcard_data.length > 0 && (
-                <View style={styles.metaBadge}>
-                  <MaterialCommunityIcons name="cards-outline" size={13} color="#4F46E5" />
-                  <Text style={styles.metaText}>
-                    {processedModule.flashcard_data.length} Flashcards
-                  </Text>
-                </View>
-              )}
-              {processedModule.audio_url_hinglish && (
-                <View style={[styles.metaBadge, styles.metaBadgeHi]}>
-                  <Text style={styles.metaTextHi}>🇮🇳 हिंदी</Text>
-                </View>
-              )}
-            </View>
-          )} */}
         </View>
 
-        {/* ── Accordion Sections ── */}
+        {isLoading && !processedModule ? (
+          <View style={{ paddingHorizontal: 16, marginTop: 8 }}>
+            <Animated.View style={[styles.skeletonTabsContainer, { opacity: skeletonOpacity, marginBottom: 14 }]}>
+              <View style={styles.skeletonTab} />
+              <View style={styles.skeletonTab} />
+              <View style={styles.skeletonTab} />
+            </Animated.View>
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <View key={idx} style={styles.skeletonSectionRow}>
+                <Animated.View style={[styles.skeletonIconBox, { opacity: skeletonOpacity }]} />
+                <View style={{ flex: 1, marginLeft: 12 }}>
+                  <Animated.View style={[styles.skeletonLineLong, { opacity: skeletonOpacity, width: "80%", height: 14, marginBottom: 6 }]} />
+                  <Animated.View style={[styles.skeletonLineShort, { opacity: skeletonOpacity, width: "40%", height: 10 }]} />
+                </View>
+                <Animated.View style={[styles.skeletonCircleSmall, { opacity: skeletonOpacity }]} />
+              </View>
+            ))}
+          </View>
+        ) : (
         <View style={styles.accordionList}>
+          <TranslationRetryBanner
+            visible={translationError && !isTranslating && lang !== "en"}
+            isTranslating={isTranslating}
+            onRetry={retryTranslation}
+          />
           {/* Playbook — parses processedModule.content (HTML) into sections */}
           {showTextual && (
             <AnimatedSectionWrapper index={0}>
@@ -602,6 +526,7 @@ export default function StudioScreen({ navigation, route }: any) {
             </AnimatedSectionWrapper>
           )}
         </View>
+        )}
         </Animated.View>
       </ScrollView>
     </View>

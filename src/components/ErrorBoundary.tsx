@@ -52,7 +52,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
 
     return (
       <View style={styles.container}>
-        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <StatusBar barStyle="dark-content" />
         <View style={styles.iconWrapper}>
           <MaterialCommunityIcons
             name="alert-circle-outline"

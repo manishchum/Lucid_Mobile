@@ -1,7 +1,16 @@
-import { useState, useEffect, useMemo } from "react";
-import { Alert } from "react-native";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { simplifyHindiText } from "../screens/home/sections/HindiSimplifier";
+import {
+  parseHtmlContent,
+  type ContentBlock,
+  type MediaItem,
+  type ParsedSection,
+  type SubHeading,
+  type TableData,
+} from "../utils/playbookParser";
+
+export type { ContentBlock, MediaItem, ParsedSection, SubHeading, TableData };
 
 export type SupportedLang = string;
 
@@ -10,309 +19,108 @@ export interface Flashcard {
   points: string[];
 }
 
-export interface MediaItem {
-  id: string;
-  type: "video" | "audio" | "image";
-  src: string;
-  title: string;
-  description: string;
-}
-
-export interface ParsedSection {
-  id: string;
-  heading: string;
-  displayLabel: string;
-  sectionClass: string;
-  subHeadings: Array<{
-    title: string;
-    paragraphs: string[];
-    listItems: string[];
-    orderedItems: string[];
-    tableData: { headers: string[]; rows: string[][] } | null;
-    blockquote: string | null;
-    figcaption: string | null;
-    media: MediaItem[];
-  }>;
-  rawBullets: string[];
-}
-
-// ─── HTML Parser Utilities ───────────────────────────────────────────────────
-
-function stripTags(html: string): string {
-  return html
-    .replace(/<strong[^>]*>/gi, "")
-    .replace(/<\/strong>/gi, "")
-    .replace(/<em[^>]*>/gi, "")
-    .replace(/<\/em>/gi, "")
-    .replace(/<b[^>]*>/gi, "")
-    .replace(/<\/b>/gi, "")
-    .replace(/<i[^>]*>/gi, "")
-    .replace(/<\/i>/gi, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&deg;/g, "°")
-    .replace(/&#8211;/g, "–")
-    .replace(/&#8212;/g, "—")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
-}
-
-function parseMediaEmbeds(html: string): MediaItem[] {
-  const media: MediaItem[] = [];
-  if (!html) return media;
-
-  const figureRegex = /<figure([^>]*data-media-type=[^>]*)>/gi;
-  const figureMatches = [...html.matchAll(figureRegex)];
-
-  figureMatches.forEach((match, idx) => {
-    const attrs = match[1] ?? "";
-
-    const getAttr = (name: string): string => {
-      const m = attrs.match(new RegExp(`data-${name}="([^"]*)"`, "i"));
-      return m ? decodeHtmlEntities(m[1]) : "";
-    };
-
-    const type = getAttr("media-type").toLowerCase();
-    if (type === "video" || type === "audio" || type === "image") {
-      media.push({
-        id: getAttr("media-id") || `media-${idx}`,
-        type,
-        src: getAttr("media-src"),
-        title: getAttr("media-title"),
-        description: getAttr("media-description"),
-      });
-    }
-  });
-
-  return media;
-}
-
-function parseTable(tableHtml: string): {
-  headers: string[];
-  rows: string[][];
-} {
-  const headers: string[] = [];
-  const rows: string[][] = [];
-  const thMatches = tableHtml.match(/<th[^>]*>([\s\S]*?)<\/th>/gi) ?? [];
-  thMatches.forEach((th) => headers.push(stripTags(th)));
-  const trMatches = tableHtml.match(/<tr[^>]*>([\s\S]*?)<\/tr>/gi) ?? [];
-  trMatches.forEach((tr) => {
-    const cells = tr.match(/<td[^>]*>([\s\S]*?)<\/td>/gi) ?? [];
-    if (cells.length > 0) rows.push(cells.map((td) => stripTags(td)));
-  });
-  return { headers, rows };
-}
-
-function deriveTabLabel(
-  heading: string,
-  sectionClass: string,
-  sectionIndex: number,
-): string {
-  const cls = sectionClass.toLowerCase();
-  const h = heading.toLowerCase();
-
-  if (cls.includes("learning-objectives") || h.includes("learning objective"))
-    return "Overview";
-  if (cls.includes("module-summary") || h.includes("module summary"))
-    return "Summary";
-  if (cls.includes("activity") || h.includes("learning activity"))
-    return "Activity";
-
-  const sectionNumMatch = heading.match(/^section\s+(\d+)/i);
-  if (sectionNumMatch) return `Section ${sectionNumMatch[1]}`;
-
-  if (heading.length > 18) return heading.slice(0, 16) + "…";
-  return heading || `Section ${sectionIndex + 1}`;
-}
-
-function parseHtmlContent(html: string): ParsedSection[] {
-  if (!html) return [];
-
-  const sectionRegex = /<section([^>]*)>([\s\S]*?)<\/section>/gi;
-  const sectionMatches = [...html.matchAll(sectionRegex)];
-
-  if (sectionMatches.length === 0) {
-    const media = parseMediaEmbeds(html);
-    const cleanedHtml = html.replace(
-      /<figure[^>]*data-media-type=[^>]*>[\s\S]*?<\/figure>/gi,
-      "",
-    );
-    return [
-      {
-        id: "main",
-        heading: "Content",
-        displayLabel: "Content",
-        sectionClass: "",
-        subHeadings: [
-          {
-            title: "",
-            paragraphs: [stripTags(cleanedHtml)],
-            listItems: [],
-            orderedItems: [],
-            tableData: null,
-            blockquote: null,
-            figcaption: null,
-            media,
-          },
-        ],
-        rawBullets: [],
-      },
-    ];
-  }
-
-  return sectionMatches
-    .map((match, idx) => {
-      const sectionAttrs = match[1];
-      const sectionHtml = match[2];
-
-      const classMatch = sectionAttrs.match(/class="([^"]+)"/);
-      const sectionClass = classMatch ? classMatch[1] : "";
-
-      const h2Match = sectionHtml.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
-      const heading = h2Match ? stripTags(h2Match[1]) : `Section ${idx + 1}`;
-
-      const displayLabel = deriveTabLabel(heading, sectionClass, idx);
-
-      const preH3Content = sectionHtml.split(/<h3/i)[0] || "";
-      const topOlMatch = preH3Content.match(/<ol[^>]*>([\s\S]*?)<\/ol>/i);
-      const rawBullets: string[] = [];
-      if (topOlMatch) {
-        const liMatches =
-          topOlMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
-        liMatches.forEach((li) => rawBullets.push(stripTags(li)));
-      }
-
-      if (rawBullets.length === 0) {
-        const topUlMatch = preH3Content.match(/<ul[^>]*>([\s\S]*?)<\/ul>/i);
-        if (topUlMatch) {
-          const liMatches =
-            topUlMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
-          liMatches.forEach((li) => rawBullets.push(stripTags(li)));
-        }
-      }
-
-      const h3Regex = /<h3[^>]*>([\s\S]*?)<\/h3>([\s\S]*?)(?=<h3|$)/gi;
-      const h3Matches = [...sectionHtml.matchAll(h3Regex)];
-
-      const subHeadings = h3Matches.map((h3) => {
-        const title = stripTags(h3[1]);
-        const rawBody = h3[2] ?? "";
-
-        const media = parseMediaEmbeds(rawBody);
-        const body = rawBody.replace(
-          /<figure[^>]*data-media-type=[^>]*>[\s\S]*?<\/figure>/gi,
-          "",
-        );
-
-        const pMatches = body.match(/<p[^>]*>([\s\S]*?)<\/p>/gi) ?? [];
-        const paragraphs = pMatches.map((p) => stripTags(p)).filter(Boolean);
-
-        const ulMatch = body.match(/<ul[^>]*>([\s\S]*?)<\/ul>/i);
-        const listItems: string[] = [];
-        if (ulMatch) {
-          const liMatches =
-            ulMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
-          liMatches.forEach((li) => listItems.push(stripTags(li)));
-        }
-
-        const olMatch = body.match(/<ol[^>]*>([\s\S]*?)<\/ol>/i);
-        const orderedItems: string[] = [];
-        if (olMatch) {
-          const liMatches =
-            olMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
-          liMatches.forEach((li) => orderedItems.push(stripTags(li)));
-        }
-
-        const tableMatch = body.match(/<table[^>]*>[\s\S]*?<\/table>/i);
-        const tableData = tableMatch ? parseTable(tableMatch[0]) : null;
-
-        const bqMatch = body.match(
-          /<blockquote[^>]*>([\s\S]*?)<\/blockquote>/i,
-        );
-        const blockquote = bqMatch ? stripTags(bqMatch[1]) : null;
-
-        const fcMatch = body.match(
-          /<figcaption[^>]*>([\s\S]*?)<\/figcaption>/i,
-        );
-        const figcaption = fcMatch ? stripTags(fcMatch[1]) : null;
-
-        return {
-          title,
-          paragraphs,
-          listItems,
-          orderedItems,
-          tableData,
-          blockquote,
-          figcaption,
-          media,
-        };
-      });
-
-      if (subHeadings.length === 0) {
-        const media = parseMediaEmbeds(sectionHtml);
-        const cleanedSectionHtml = sectionHtml.replace(
-          /<figure[^>]*data-media-type=[^>]*>[\s\S]*?<\/figure>/gi,
-          "",
-        );
-        const pMatches =
-          cleanedSectionHtml.match(/<p[^>]*>([\s\S]*?)<\/p>/gi) ?? [];
-        const paragraphs = pMatches.map((p) => stripTags(p)).filter(Boolean);
-        if (
-          paragraphs.length > 0 ||
-          rawBullets.length > 0 ||
-          media.length > 0
-        ) {
-          subHeadings.push({
-            title: "",
-            paragraphs,
-            listItems: [],
-            orderedItems: [],
-            tableData: null,
-            blockquote: null,
-            figcaption: null,
-            media,
-          });
-        }
-      }
-
-      return {
-        id: `section-${idx}`,
-        heading,
-        displayLabel,
-        sectionClass,
-        subHeadings,
-        rawBullets,
-      };
-    })
-    .filter((section) => section.sectionClass !== "activity");
-}
-
 // ─── Batch Translation Utilities ─────────────────────────────────────────────
 
 const translationMemoryCache = new Map<string, string>();
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Deterministic FNV-1a 32-bit hash (base36) for cache key invalidation on content changes. */
+function hashContent(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/**
+ * Fetch a translation from Google Translate with exponential backoff on 429 / 5xx.
+ * Returns the full concatenated translated string, or null on failure.
+ */
+async function fetchGoogleTranslation(
+  queryText: string,
+  targetLang: string,
+  maxRetries: number = 2,
+): Promise<string | null> {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(queryText)}`;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) {
+        const data = await response.json();
+        const segments = Array.isArray(data?.[0]) ? data[0] : [];
+        const fullText = segments
+          .map((seg: any) => (seg && seg[0] != null ? String(seg[0]) : ""))
+          .join("");
+        return fullText.trim() ? fullText : null;
+      }
+
+      const isRetryable = response.status === 429 || response.status >= 500;
+      if (!isRetryable || attempt === maxRetries) {
+        console.warn(`[Unified Translation] HTTP ${response.status} on attempt ${attempt + 1}`);
+        return null;
+      }
+    } catch (err) {
+      if (attempt === maxRetries) {
+        console.warn("[Unified Translation] Network error on final attempt:", err);
+        return null;
+      }
+    }
+
+    const backoffMs = 800 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+    await sleep(backoffMs);
+  }
+
+  return null;
+}
+
+/** Pack strings into chunks bounded by both item count and URL-encoded character length. */
+function buildTranslationChunks(
+  texts: string[],
+  maxItems: number = 15,
+  maxEncodedChars: number = 1600,
+): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let currentLen = 0;
+
+  for (const text of texts) {
+    const normalized = text.replace(/\r?\n+/g, " ").trim();
+    const encodedLen = encodeURIComponent(normalized).length + 3; // +3 for "%0A"
+
+    if (
+      current.length > 0 &&
+      (current.length >= maxItems || currentLen + encodedLen > maxEncodedChars)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentLen = 0;
+    }
+
+    current.push(text);
+    currentLen += encodedLen;
+  }
+
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+
+  return chunks;
+}
+
 async function translateTextBatch(
   texts: string[],
   targetLang: string = "hi",
-): Promise<string[]> {
-  const uniqueTexts = Array.from(new Set(texts.map(t => t.trim()).filter(Boolean)));
-  if (uniqueTexts.length === 0) return [];
+): Promise<{ translations: string[]; hasErrors: boolean }> {
+  const uniqueTexts = Array.from(new Set(texts.map((t) => t.trim()).filter(Boolean)));
+  if (uniqueTexts.length === 0) return { translations: [], hasErrors: false };
 
   const translationMap: Record<string, string> = {};
   const textsToFetch: string[] = [];
+  let hasErrors = false;
 
   // Check in-memory cache first
   uniqueTexts.forEach((text) => {
@@ -325,65 +133,62 @@ async function translateTextBatch(
   });
 
   if (textsToFetch.length > 0) {
-    const chunkSize = 12; // Larger chunk size to reduce network call count
+    const chunks = buildTranslationChunks(textsToFetch);
 
-    for (let i = 0; i < textsToFetch.length; i += chunkSize) {
-      const chunk = textsToFetch.slice(i, i + chunkSize);
-      try {
-        const joinedTexts = chunk.join("\n");
-        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(joinedTexts)}`;
-        const response = await fetch(url);
-        if (!response.ok) {
-          if (response.status === 429) {
-            // Silently fallback to original text on rate limit
-            chunk.forEach((text) => {
-              translationMap[text] = text;
-            });
-            continue;
-          }
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const data = await response.json();
-        const segments = data[0] || [];
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      const normalizedInputs = chunk.map((t) => t.replace(/\r?\n+/g, " ").trim());
+      const joinedTexts = normalizedInputs.join("\n");
 
-        segments.forEach((seg: any) => {
-          if (seg && seg[0] !== undefined && seg[1] !== undefined) {
-            const translatedText = String(seg[0]).replace(/\n$/, "");
-            const originalText = String(seg[1]).replace(/\n$/, "");
-            if (originalText.trim()) {
-              const orig = originalText.trim();
-              const trans = translatedText.trim();
+      const fullTranslated = await fetchGoogleTranslation(joinedTexts, targetLang);
+
+      if (fullTranslated !== null) {
+        const translatedLines = fullTranslated.split("\n");
+
+        if (translatedLines.length === chunk.length) {
+          chunk.forEach((orig, idx) => {
+            const trans = (translatedLines[idx] ?? "").trim();
+            if (trans) {
               translationMap[orig] = trans;
               translationMemoryCache.set(`${targetLang}:${orig}`, trans);
+            } else {
+              hasErrors = true;
+              translationMap[orig] = orig;
+            }
+          });
+        } else {
+          // Line-count mismatch (e.g. API inserted/dropped a newline): translate items individually
+          for (let j = 0; j < chunk.length; j++) {
+            const orig = chunk[j];
+            const single = await fetchGoogleTranslation(normalizedInputs[j], targetLang);
+            if (single !== null && single.trim()) {
+              const trans = single.trim();
+              translationMap[orig] = trans;
+              translationMemoryCache.set(`${targetLang}:${orig}`, trans);
+            } else {
+              hasErrors = true;
+              translationMap[orig] = orig;
+            }
+            if (j < chunk.length - 1) {
+              await sleep(120);
             }
           }
-        });
-
-        // Positional fallback
-        chunk.forEach((originalText, index) => {
-          const trimmed = originalText.trim();
-          if (!translationMap[trimmed] && segments[index]) {
-            const trans = String(segments[index][0] || "").replace(/\n$/, "").trim();
-            if (trans) {
-              translationMap[trimmed] = trans;
-              translationMemoryCache.set(`${targetLang}:${trimmed}`, trans);
-            }
-          }
-        });
-
-        // Small delay between batch calls to prevent hitting 429 rate limit
-        if (i + chunkSize < textsToFetch.length) {
-          await new Promise((resolve) => setTimeout(resolve, 60));
         }
-      } catch (err) {
-        chunk.forEach((text) => {
-          translationMap[text.trim()] = text;
+      } else {
+        hasErrors = true;
+        chunk.forEach((orig) => {
+          translationMap[orig] = orig;
         });
+      }
+
+      // Pace requests to avoid triggering 429 rate limits
+      if (i < chunks.length - 1) {
+        await sleep(220);
       }
     }
   }
 
-  return texts.map((t) => {
+  const translations = texts.map((t) => {
     const trimmed = t.trim();
     if (!trimmed) return "";
     let trans = translationMap[trimmed] || t;
@@ -392,6 +197,8 @@ async function translateTextBatch(
     }
     return trans;
   });
+
+  return { translations, hasErrors };
 }
 
 // ─── Custom translation hook ───────────────────────────────────────────────
@@ -405,17 +212,32 @@ export function useModuleTranslation(
   targetLang: SupportedLang,
 ) {
   const [isTranslating, setIsTranslating] = useState(false);
-  const [translatedSections, setTranslatedSections] = useState<ParsedSection[] | null>(null);
-  const [translatedFlashcards, setTranslatedFlashcards] = useState<Flashcard[] | null>(null);
+  const [translationError, setTranslationError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [translationState, setTranslationState] = useState<{
+    key: string;
+    sections: ParsedSection[] | null;
+    flashcards: Flashcard[] | null;
+  }>({ key: "", sections: null, flashcards: null });
+
+  const retryTranslation = useCallback(() => {
+    setTranslationError(false);
+    setRetryCount((c) => c + 1);
+  }, []);
 
   const rawSections = useMemo(() => parseHtmlContent(htmlContent ?? ""), [htmlContent]);
   const rawFlashcards = useMemo(() => flashcardData ?? EMPTY_ARRAY, [flashcardData]);
+  const currentKey = `${moduleId ?? ""}::${targetLang}::${htmlContent?.length ?? 0}::${rawFlashcards.length}`;
 
   useEffect(() => {
     if (targetLang === "en") {
-      setTranslatedSections(rawSections);
-      setTranslatedFlashcards(rawFlashcards);
+      setTranslationState({
+        key: currentKey,
+        sections: rawSections,
+        flashcards: rawFlashcards,
+      });
       setIsTranslating(false);
+      setTranslationError(false);
       return;
     }
 
@@ -430,15 +252,17 @@ export function useModuleTranslation(
       }
 
       setIsTranslating(true);
+      setTranslationError(false);
       try {
-        const cacheKey = `lucid_module_unified_trans_v3_${moduleId}_${targetLang}`;
+        const contentHash = hashContent(`${htmlContent ?? ""}::${JSON.stringify(rawFlashcards)}`);
+        const cacheKey = `lucid_module_unified_trans_v7_${moduleId}_${targetLang}_${contentHash}`;
         const cached = await AsyncStorage.getItem(cacheKey);
 
         if (cached && isCurrent) {
           const { sections, flashcards } = JSON.parse(cached);
           console.log("[Unified Translation] Loaded cached translation from AsyncStorage for lang:", targetLang);
-          setTranslatedSections(sections);
-          setTranslatedFlashcards(flashcards);
+          setTranslationState({ key: currentKey, sections, flashcards });
+          setTranslationError(false);
           setIsTranslating(false);
           return;
         }
@@ -451,27 +275,33 @@ export function useModuleTranslation(
           if (sec.heading) stringsToTranslate.push(sec.heading);
           sec.subHeadings.forEach((sub) => {
             if (sub.title) stringsToTranslate.push(sub.title);
-            sub.paragraphs.forEach((p) => {
-              if (p) stringsToTranslate.push(p);
-            });
-            sub.listItems.forEach((li) => {
-              if (li) stringsToTranslate.push(li);
-            });
-            sub.orderedItems.forEach((oi) => {
-              if (oi) stringsToTranslate.push(oi);
-            });
-            if (sub.tableData) {
-              sub.tableData.headers.forEach((h) => {
-                if (h) stringsToTranslate.push(h);
-              });
-              sub.tableData.rows.forEach((row) => {
-                row.forEach((cell) => {
-                  if (cell) stringsToTranslate.push(cell);
+            sub.blocks.forEach((block) => {
+              if (
+                block.type === "paragraph" ||
+                block.type === "blockquote" ||
+                block.type === "figcaption" ||
+                block.type === "heading" ||
+                block.type === "callout"
+              ) {
+                if (block.text) stringsToTranslate.push(block.text);
+              } else if (block.type === "ul" || block.type === "ol") {
+                block.items.forEach((item) => {
+                  if (item) stringsToTranslate.push(item);
                 });
-              });
-            }
-            if (sub.blockquote) stringsToTranslate.push(sub.blockquote);
-            if (sub.figcaption) stringsToTranslate.push(sub.figcaption);
+              } else if (block.type === "table") {
+                block.table.headers.forEach((h) => {
+                  if (h) stringsToTranslate.push(h);
+                });
+                block.table.rows.forEach((row) => {
+                  row.forEach((cell) => {
+                    if (cell) stringsToTranslate.push(cell);
+                  });
+                });
+              } else if (block.type === "media") {
+                if (block.media.title) stringsToTranslate.push(block.media.title);
+                if (block.media.description) stringsToTranslate.push(block.media.description);
+              }
+            });
           });
           sec.rawBullets.forEach((b) => {
             if (b) stringsToTranslate.push(b);
@@ -486,11 +316,11 @@ export function useModuleTranslation(
           });
         });
 
-        // 2. Translate unique strings in chunks of 5
+        // 2. Translate unique strings in character-budgeted batches
         const uniqueStrings = Array.from(new Set(stringsToTranslate.map(s => s.trim()).filter(Boolean)));
         
         console.log(`[Unified Translation] Translating ${uniqueStrings.length} unique strings to ${targetLang}...`);
-        const translatedStrings = await translateTextBatch(uniqueStrings, targetLang);
+        const { translations: translatedStrings, hasErrors } = await translateTextBatch(uniqueStrings, targetLang);
 
         // 3. Map translated strings back
         const translationMap: Record<string, string> = {};
@@ -505,17 +335,61 @@ export function useModuleTranslation(
         };
 
         // 4. Construct translated sections
+        const translateBlock = (block: ContentBlock): ContentBlock => {
+          if (
+            block.type === "paragraph" ||
+            block.type === "blockquote" ||
+            block.type === "heading" ||
+            block.type === "callout"
+          ) {
+            return { ...block, text: lookup(block.text), runs: undefined };
+          }
+          if (block.type === "figcaption") {
+            return { ...block, text: lookup(block.text) };
+          }
+          if (block.type === "ul" || block.type === "ol") {
+            return {
+              ...block,
+              items: block.items.map((item) => lookup(item)),
+              itemRuns: undefined,
+            };
+          }
+          if (block.type === "table") {
+            return {
+              ...block,
+              table: {
+                ...block.table,
+                headers: block.table.headers.map((h) => lookup(h)),
+                rows: block.table.rows.map((row) => row.map((cell) => lookup(cell))),
+              },
+            };
+          }
+          if (block.type === "media") {
+            return {
+              ...block,
+              media: {
+                ...block.media,
+                title: block.media.title ? lookup(block.media.title) : "",
+                description: block.media.description ? lookup(block.media.description) : "",
+              },
+            };
+          }
+          return block;
+        };
+
         const newSections: ParsedSection[] = rawSections.map((sec) => ({
           ...sec,
           heading: lookup(sec.heading),
           subHeadings: sec.subHeadings.map((sub) => ({
             ...sub,
             title: lookup(sub.title),
+            blocks: sub.blocks.map(translateBlock),
             paragraphs: sub.paragraphs.map((p) => lookup(p)),
             listItems: sub.listItems.map((li) => lookup(li)),
             orderedItems: sub.orderedItems.map((oi) => lookup(oi)),
             tableData: sub.tableData
               ? {
+                  ...sub.tableData,
                   headers: sub.tableData.headers.map((h) => lookup(h)),
                   rows: sub.tableData.rows.map((row) => row.map((cell) => lookup(cell))),
                 }
@@ -534,19 +408,28 @@ export function useModuleTranslation(
         }));
 
         if (isCurrent) {
-          setTranslatedSections(newSections);
-          setTranslatedFlashcards(newFlashcards);
+          setTranslationState({
+            key: currentKey,
+            sections: newSections,
+            flashcards: newFlashcards,
+          });
+          setTranslationError(hasErrors);
           
-          // Save to cache
-          await AsyncStorage.setItem(
-            cacheKey,
-            JSON.stringify({ sections: newSections, flashcards: newFlashcards }),
-          );
-          console.log(`[Unified Translation] Persisted translation cache for ${targetLang} under key: ${cacheKey}`);
+          if (!hasErrors) {
+            await AsyncStorage.setItem(
+              cacheKey,
+              JSON.stringify({ sections: newSections, flashcards: newFlashcards }),
+            );
+            console.log(`[Unified Translation] Persisted translation cache for ${targetLang} under key: ${cacheKey}`);
+          } else {
+            console.warn(`[Unified Translation] Skipped persisting cache for ${targetLang} due to partial/failed translation`);
+          }
         }
       } catch (err: any) {
         console.error("[Unified Translation] Failed:", err);
-        Alert.alert("Translation Failed", err?.message || String(err));
+        if (isCurrent) {
+          setTranslationError(true);
+        }
       } finally {
         if (isCurrent) {
           setIsTranslating(false);
@@ -560,11 +443,25 @@ export function useModuleTranslation(
       isCurrent = false;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [moduleId, htmlContent, JSON.stringify(flashcardData), targetLang]);
+  }, [moduleId, htmlContent, JSON.stringify(flashcardData), targetLang, retryCount]);
+
+  const isKeyMatch = translationState.key === currentKey;
 
   return {
     isTranslating,
-    translatedSections,
-    translatedFlashcards,
+    translationError,
+    retryTranslation,
+    translatedSections:
+      targetLang === "en"
+        ? rawSections
+        : isKeyMatch
+          ? translationState.sections
+          : null,
+    translatedFlashcards:
+      targetLang === "en"
+        ? rawFlashcards
+        : isKeyMatch
+          ? translationState.flashcards
+          : null,
   };
 }

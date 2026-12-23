@@ -1,6 +1,7 @@
 // Auth Routes
 export const AUTH_ROUTES = {
   LOGIN: "Login",
+  ONBOARDING: "Onboarding",
 } as const;
 
 // App Routes (Bottom Tab Navigation)
@@ -20,6 +21,7 @@ export const STACK_ROUTES = {
   MODULE_QUIZ: "ModuleQuiz",
   NOTIFICATIONS: "Notifications",
   CONTENT_VIEWER: "ContentViewer",
+  SHARE_LINK: "ShareLink",
   ROLEPLAY: "Roleplay",
   ROLEPLAY_CONFIG: "RoleplayConfig",
   ROLEPLAY_SESSION: "RoleplaySession",

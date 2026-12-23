@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useReducer } from "react";
 import {
   View,
   Text,
@@ -13,25 +13,44 @@ import {
   ToastAndroid,
   Platform,
   Modal,
+  useWindowDimensions,
+  Linking,
+  AccessibilityInfo,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useIsFocused, StackActions } from "@react-navigation/native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { LinearGradient } from "expo-linear-gradient";
+import AiVoiceWave, { AiVoiceWaveState } from "./components/AiVoiceWave";
+import ConfirmSheet from "./components/ConfirmSheet";
+import { useCaptionReveal } from "./state/useCaptionReveal";
 
 import {
   useAudioStream,
   requestRecordingPermissionsAsync,
-  createAudioPlayer,
   setAudioModeAsync,
-  AudioPlayer,
 } from "expo-audio";
-import * as FileSystem from "expo-file-system/legacy";
+import { uint8ArrayToBase64, resampleInt16 } from "../../../utils/audioPcm";
+import { BotAudioQueue } from "../../../utils/botAudioQueue";
 import {
-  uint8ArrayToBase64,
-  pcm16ChunksToWavBase64,
-} from "../../../utils/audioPcm";
+  sessionReducer,
+  initialSessionState,
+  isInCall,
+  isLockedDown,
+  MAX_RECONNECT_ATTEMPTS,
+  RECONNECT_DELAYS_MS,
+} from "./state/sessionMachine";
+import {
+  TranscriptEntry,
+  applyAssistantChunk,
+  applyAssistantFinal,
+  applyAssistantFull,
+  applyUserTranscription,
+  freezeAll,
+  freezeAssistantTurn,
+  toApiTranscript,
+} from "./state/transcript";
 
 import {
   Scenario,
@@ -45,69 +64,27 @@ import { STACK_ROUTES, APP_ROUTES } from "../../../navigations/Routes";
 import { useAuth } from "../../../contex/AuthContext";
 import { useFeatureGating, FEATURES } from "../../../hooks/useFeatureGating";
 import { logger } from "../../../utils/UnifiedLogger";
+import { withSystemPrompt } from "../../../utils/systemPromptGuard";
+import { maskUrl } from "../../../utils/sanitizer";
 
 const EXPO_API_URL =
   process.env.EXPO_PUBLIC_API_URL || "https://api.workfloww.ai";
 
-// ── Dynamic 4-Bar Audio Waveform Visualizer ─────────────────────────────────
-const AnimatedWaveBars = ({
-  color = "#FFFFFF",
-  isAnimating = false,
-}: {
-  color?: string;
-  isAnimating?: boolean;
-}) => {
-  const bar1 = useRef(new Animated.Value(4)).current;
-  const bar2 = useRef(new Animated.Value(6)).current;
-  const bar3 = useRef(new Animated.Value(4)).current;
-  const bar4 = useRef(new Animated.Value(5)).current;
-
+// Respect the system "Reduce Motion" setting for looping decorative animation.
+const useReduceMotion = () => {
+  const [reduce, setReduce] = useState(false);
   useEffect(() => {
-    if (!isAnimating) {
-      Animated.parallel([
-        Animated.timing(bar1, { toValue: 4, duration: 180, useNativeDriver: false }),
-        Animated.timing(bar2, { toValue: 6, duration: 180, useNativeDriver: false }),
-        Animated.timing(bar3, { toValue: 4, duration: 180, useNativeDriver: false }),
-        Animated.timing(bar4, { toValue: 5, duration: 180, useNativeDriver: false }),
-      ]).start();
-      return;
-    }
-
-    const createAnim = (val: Animated.Value, min: number, max: number, duration: number) => {
-      return Animated.loop(
-        Animated.sequence([
-          Animated.timing(val, { toValue: max, duration, useNativeDriver: false }),
-          Animated.timing(val, { toValue: min, duration, useNativeDriver: false }),
-        ])
-      );
-    };
-
-    const a1 = createAnim(bar1, 4, 16, 260);
-    const a2 = createAnim(bar2, 6, 20, 340);
-    const a3 = createAnim(bar3, 4, 18, 300);
-    const a4 = createAnim(bar4, 5, 15, 380);
-
-    a1.start();
-    a2.start();
-    a3.start();
-    a4.start();
-
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((v) => mounted && setReduce(v))
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduce);
     return () => {
-      a1.stop();
-      a2.stop();
-      a3.stop();
-      a4.stop();
+      mounted = false;
+      sub.remove();
     };
-  }, [isAnimating]);
-
-  return (
-    <View style={waveStyles.container}>
-      <Animated.View style={[waveStyles.bar, { height: bar1, backgroundColor: color }]} />
-      <Animated.View style={[waveStyles.bar, { height: bar2, backgroundColor: color }]} />
-      <Animated.View style={[waveStyles.bar, { height: bar3, backgroundColor: color }]} />
-      <Animated.View style={[waveStyles.bar, { height: bar4, backgroundColor: color }]} />
-    </View>
-  );
+  }, []);
+  return reduce;
 };
 
 // ── Multi-Layer Pulsing Ripple Rings for Avatar ──────────────────────────────
@@ -115,16 +92,19 @@ const AvatarRippleRings = ({
   isSpeaking,
   isListening,
   color,
+  ringSize = 112,
   children,
 }: {
   isSpeaking: boolean;
   isListening: boolean;
   color: string;
+  ringSize?: number;
   children: React.ReactNode;
 }) => {
   const pulse1 = useRef(new Animated.Value(0)).current;
   const pulse2 = useRef(new Animated.Value(0)).current;
   const pulse3 = useRef(new Animated.Value(0)).current;
+  const reduceMotion = useReduceMotion();
 
   useEffect(() => {
     if (!isSpeaking && !isListening) {
@@ -134,7 +114,15 @@ const AvatarRippleRings = ({
       return;
     }
 
-    const duration = isSpeaking ? 1200 : 1800;
+    // Reduce Motion: show a single static ring instead of looping pulses.
+    if (reduceMotion) {
+      pulse1.setValue(0.25);
+      pulse2.setValue(0);
+      pulse3.setValue(0);
+      return;
+    }
+
+    const duration = isSpeaking ? 1150 : 1850;
 
     const createPulseLoop = (val: Animated.Value, delay: number) => {
       return Animated.loop(
@@ -167,7 +155,7 @@ const AvatarRippleRings = ({
       a2.stop();
       a3.stop();
     };
-  }, [isSpeaking, isListening]);
+  }, [isSpeaking, isListening, reduceMotion]);
 
   const ringStyle = (anim: Animated.Value, maxScale: number) => ({
     transform: [
@@ -180,9 +168,15 @@ const AvatarRippleRings = ({
     ],
     opacity: anim.interpolate({
       inputRange: [0, 0.4, 1],
-      outputRange: [0.65, 0.35, 0],
+      outputRange: [isSpeaking ? 0.72 : 0.42, isSpeaking ? 0.38 : 0.2, 0],
     }),
   });
+
+  const ringDimensions = {
+    width: ringSize,
+    height: ringSize,
+    borderRadius: ringSize / 2,
+  };
 
   return (
     <View style={rippleStyles.wrapper}>
@@ -190,24 +184,27 @@ const AvatarRippleRings = ({
       <Animated.View
         style={[
           rippleStyles.ring,
+          ringDimensions,
           { borderColor: color, backgroundColor: color },
-          ringStyle(pulse3, 1.45),
+          ringStyle(pulse3, 1.5),
         ]}
       />
       {/* Mid Pulse Ring 2 */}
       <Animated.View
         style={[
           rippleStyles.ring,
+          ringDimensions,
           { borderColor: color, backgroundColor: color },
-          ringStyle(pulse2, 1.3),
+          ringStyle(pulse2, 1.33),
         ]}
       />
       {/* Inner Pulse Ring 1 */}
       <Animated.View
         style={[
           rippleStyles.ring,
+          ringDimensions,
           { borderColor: color, backgroundColor: color },
-          ringStyle(pulse1, 1.15),
+          ringStyle(pulse1, 1.16),
         ]}
       />
       {children}
@@ -215,34 +212,22 @@ const AvatarRippleRings = ({
   );
 };
 
-const waveStyles = StyleSheet.create({
-  container: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    marginRight: 7,
-    height: 20,
-  },
-  bar: {
-    width: 3,
-    borderRadius: 2,
-  },
-});
-
 const rippleStyles = StyleSheet.create({
   wrapper: {
     justifyContent: "center",
     alignItems: "center",
-    marginBottom: 10,
+    marginBottom: 14,
   },
   ring: {
     position: "absolute",
-    width: 96,
-    height: 96,
-    borderRadius: 48,
     borderWidth: 1.5,
   },
 });
+
+const CONNECT_TIMEOUT_MS = 10000;
+const HEARTBEAT_INTERVAL_MS = 8000;
+/** No server traffic for this long (after pongs were seen) means the connection is dead. */
+const HEARTBEAT_DEAD_MS = 24000;
 
 export default function RoleplaySessionScreen({
   route,
@@ -255,6 +240,12 @@ export default function RoleplaySessionScreen({
   const config = route.params?.config;
   const { cachedUser } = useAuth();
   const employeeId = cachedUser?.userId || "user";
+  const insets = useSafeAreaInsets();
+  const userAvatarLetter =
+    (cachedUser?.name || cachedUser?.email || "You")
+      .trim()
+      .charAt(0)
+      .toUpperCase() || "Y";
 
   const { hasFeature, addonsKnown } = useFeatureGating();
   useEffect(() => {
@@ -264,47 +255,128 @@ export default function RoleplaySessionScreen({
   }, [addonsKnown, hasFeature, navigation]);
 
   const isFocused = useIsFocused();
-  const [isSessionActive, setIsSessionActive] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
   const [isCameraOn, setIsCameraOn] = useState(config?.cameraEnabled ?? true);
-
-  // Ready to Start Prompt Modal state (Image 3)
-  const [isReadyPromptVisible, setIsReadyPromptVisible] = useState(true);
-  const [isStartingSession, setIsStartingSession] = useState(false);
-
-  // Conversation Transcript Modal state (Image 2)
-  const [isTranscriptModalVisible, setIsTranscriptModalVisible] = useState(false);
-
-  const [isUserSpeaking, setIsUserSpeaking] = useState(false);
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [isConnecting, setIsConnecting] = useState(false);
   const [isMicOn, setIsMicOn] = useState(config?.micEnabled ?? true);
-  const [isBotSpeaking, setIsBotSpeaking] = useState(false);
-  const [isGeneratingAssessment, setIsGeneratingAssessment] = useState(false);
-  const [isEndModalVisible, setIsEndModalVisible] = useState(false);
+
+  // One state machine owns the whole call lifecycle (see state/sessionMachine.ts).
+  const [session, dispatch] = useReducer(sessionReducer, initialSessionState);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+
+  // Legacy names, now derived from the machine so the render code stays readable.
+  const phase = session.phase;
+  const isSessionActive = phase === "live";
+  const isReconnecting = phase === "reconnecting";
+  const isConnectionLost = phase === "reconnecting" || phase === "disconnected";
+  const isReadyPromptVisible = phase === "ready" || phase === "starting";
+  const isStartingSession = phase === "starting";
+  const isConnecting = phase === "starting";
+  const isGeneratingAssessment = phase === "finalizing";
+  const isEndModalVisible = session.overlay === "endConfirm";
+  const isUserSpeaking = session.turn === "user";
+  const isBotSpeaking = session.turn === "bot";
+  const sessionId = session.sessionId;
 
   const voiceGender: string = config?.voiceGender || "female";
 
-  const [transcript, setTranscript] = useState<Array<{ role: string; text: string }>>([]);
+  // `live` marks a turn that is still being transcribed (caption updates in place).
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [captionVisible, setCaptionVisible] = useState(false);
+  // Captions are opt-in: off at the start of every session.
+  const [captionsOn, setCaptionsOn] = useState(false);
+  const captionTimerRef = useRef<any>(null);
+  const captionScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const timerRef = useRef<any>(null);
+  const transcriptRef = useRef<TranscriptEntry[]>([]);
+  transcriptRef.current = transcript;
+  // Reconnect / heartbeat bookkeeping (not render state).
+  const reconnectingRef = useRef(false);
+  const startingRef = useRef(false);
+  const heartbeatRef = useRef<any>(null);
+  const lastServerMsgAtRef = useRef(0);
+  const pongSeenRef = useRef(false);
+  // "AI audio never arrived" detection.
+  const silentTurnsRef = useRef(0);
+  const skipAudioCheckRef = useRef(false);
   const pulseAnim = useRef(new Animated.Value(1)).current;
-  const lastBackPressTimeRef = useRef<number>(0);
   const isEndingSessionRef = useRef<boolean>(false);
-  const spokenTextsRef = useRef<Set<string>>(new Set());
-  const soundRef = useRef<AudioPlayer | null>(null);
-  const botAudioChunksRef = useRef<string[]>([]);
+  const botAudioQueueRef = useRef<BotAudioQueue | null>(null);
+  const turnHadAudioRef = useRef(false);
   const userSpeakingTimerRef = useRef<any>(null);
+
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
+  // Caption size follows screen width (15-20 px) and still honours the user's system font scale.
+  const captionFontSize = Math.round(Math.min(20, Math.max(15, winWidth * 0.043)));
 
   // Synchronize state to refs for high-frequency stream callbacks
   const isSessionActiveRef = useRef(false);
   const isMicOnRef = useRef(isMicOn);
   const isBotSpeakingRef = useRef(false);
 
+  // Streaming bot audio: plays segments as they arrive instead of waiting for the full reply.
+  if (!botAudioQueueRef.current) {
+    botAudioQueueRef.current = new BotAudioQueue({
+      onSpeakingChange: (speaking) => {
+        isBotSpeakingRef.current = speaking; // mic gate must react before the next render
+        if (speaking && userSpeakingTimerRef.current) {
+          clearTimeout(userSpeakingTimerRef.current);
+          userSpeakingTimerRef.current = null;
+        }
+        dispatch({ type: speaking ? "BOT_SPEECH_STARTED" : "BOT_SPEECH_ENDED" });
+      },
+      onError: (err) => logger.warn("[RoleplaySession] Bot audio queue error:", err),
+    });
+  }
+
+  // Server-driven "user is talking" flag with the same decay the local detector uses.
+  const markUserSpeaking = useCallback((decayMs = 1500) => {
+    dispatch({ type: "USER_SPEECH_STARTED" });
+    if (userSpeakingTimerRef.current) clearTimeout(userSpeakingTimerRef.current);
+    userSpeakingTimerRef.current = setTimeout(() => {
+      userSpeakingTimerRef.current = null;
+      dispatch({ type: "USER_SPEECH_ENDED" });
+    }, decayMs);
+  }, []);
+
+  // Live caption: show the latest turn (either speaker), hide a few seconds after it goes quiet.
+  useEffect(() => {
+    if (transcript.length === 0) return;
+    setCaptionVisible(true);
+    if (captionTimerRef.current) clearTimeout(captionTimerRef.current);
+    captionTimerRef.current = setTimeout(() => setCaptionVisible(false), 5000);
+  }, [transcript]);
+  useEffect(
+    () => () => {
+      if (captionTimerRef.current) clearTimeout(captionTimerRef.current);
+    },
+    []
+  );
+
   useEffect(() => {
     isSessionActiveRef.current = isSessionActive;
+  }, [isSessionActive]);
+
+  // Elapsed time runs only while the call is actually live (paused while reconnecting).
+  // It is measured against the wall clock: counting setInterval ticks loses seconds whenever the
+  // JS thread is busy (audio, captions), which under-reported the call length.
+  const elapsedBaseMsRef = useRef(0); // completed live stretches
+  const elapsedMsRef = useRef(0); // exact total, read when the call ends
+  useEffect(() => {
+    if (!isSessionActive) return;
+    const stretchStart = Date.now();
+    const sync = () => {
+      elapsedMsRef.current = elapsedBaseMsRef.current + (Date.now() - stretchStart);
+      setElapsedSeconds(Math.floor(elapsedMsRef.current / 1000));
+    };
+    const id = setInterval(sync, 500);
+    return () => {
+      clearInterval(id);
+      elapsedBaseMsRef.current += Date.now() - stretchStart;
+      elapsedMsRef.current = elapsedBaseMsRef.current;
+    };
   }, [isSessionActive]);
 
   useEffect(() => {
@@ -315,140 +387,13 @@ export default function RoleplaySessionScreen({
     isBotSpeakingRef.current = isBotSpeaking;
   }, [isBotSpeaking]);
 
-  // ── Play Agent Audio Response (TTS Fallback) ────────────────────────────────
-  const playAgentAudio = useCallback(
-    async (text: string) => {
-      if (!text || !text.trim()) return;
-      const cleanText = text.trim();
-
-      if (spokenTextsRef.current.has(cleanText)) {
-        logger.info("[RoleplaySession] Audio already spoken, skipping duplicate:", cleanText.substring(0, 30));
-        return;
-      }
-      spokenTextsRef.current.add(cleanText);
-
-      try {
-        setIsBotSpeaking(true);
-
-        const ttsUrl = `${EXPO_API_URL}/api/tts`;
-        const token = await getFirebaseToken().catch(() => null);
-
-        const response = await fetch(ttsUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            text: cleanText,
-            voiceGender,
-          }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          const audioBase64 = data.audio;
-          if (audioBase64) {
-            const tempFileUri = `${FileSystem.cacheDirectory}roleplay_agent_${Date.now()}.mp3`;
-            await FileSystem.writeAsStringAsync(tempFileUri, audioBase64, {
-              encoding: FileSystem.EncodingType.Base64,
-            });
-
-            await setAudioModeAsync({ playsInSilentMode: true });
-            const player = createAudioPlayer({ uri: tempFileUri });
-            soundRef.current = player;
-
-            player.addListener("playbackStatusUpdate", (status: any) => {
-              if (
-                status.playing === false &&
-                status.currentTime >= status.duration &&
-                status.duration > 0
-              ) {
-                setIsBotSpeaking(false);
-                try {
-                  player.remove();
-                } catch {}
-                soundRef.current = null;
-              }
-            });
-            player.play();
-            return;
-          }
-        }
-        setIsBotSpeaking(false);
-      } catch (err) {
-        logger.error("[RoleplaySession] Audio playback error:", err);
-        setIsBotSpeaking(false);
-      }
-    },
-    [voiceGender]
-  );
-
-  // ── Play Accumulated Bot Audio Chunks from Realtime WS (PCM16 -> WAV) ───────
-  const playBotAudioChunks = useCallback(
-    async (fallbackText?: string) => {
-      const chunks = [...botAudioChunksRef.current];
-      botAudioChunksRef.current = [];
-
-      try {
-        setIsBotSpeaking(true);
-
-        if (soundRef.current) {
-          try {
-            soundRef.current.pause();
-            soundRef.current.remove();
-          } catch {}
-          soundRef.current = null;
-        }
-
-        if (chunks.length > 0) {
-          const wavBase64 = pcm16ChunksToWavBase64(chunks, 24000, 1);
-          if (wavBase64) {
-            const tempFileUri = `${FileSystem.cacheDirectory}bot_reply_${Date.now()}.wav`;
-            await FileSystem.writeAsStringAsync(tempFileUri, wavBase64, {
-              encoding: FileSystem.EncodingType.Base64,
-            });
-
-            await setAudioModeAsync({ playsInSilentMode: true });
-            const player = createAudioPlayer({ uri: tempFileUri });
-            soundRef.current = player;
-
-            player.addListener("playbackStatusUpdate", (status: any) => {
-              if (
-                status.playing === false &&
-                status.currentTime >= status.duration &&
-                status.duration > 0
-              ) {
-                setIsBotSpeaking(false);
-                try {
-                  player.remove();
-                } catch {}
-                soundRef.current = null;
-              }
-            });
-
-            player.play();
-            return;
-          }
-        }
-
-        // Fallback to TTS if no audio chunks were received
-        if (fallbackText) {
-          await playAgentAudio(fallbackText);
-        } else {
-          setIsBotSpeaking(false);
-        }
-      } catch (err) {
-        logger.error("[RoleplaySession] Error playing bot audio:", err);
-        setIsBotSpeaking(false);
-      }
-    },
-    [playAgentAudio]
-  );
-
-  // ── Native 24kHz PCM16 Audio Stream for Realtime WebSocket ────────────────
+  // ── Native PCM16 mic stream for the realtime WebSocket ─────────────────────
+  // The Gemini backend forwards mic audio untouched as 16 kHz (and the web client sends
+  // 16 kHz); the OpenAI path expects its native 24 kHz. Sending the wrong rate makes the
+  // model hear slowed-down speech, which hurts recognition, captions and turn detection.
+  const micSampleRate = config?.engine === "openai" ? 24000 : 16000;
   const { stream } = useAudioStream({
-    sampleRate: 24000,
+    sampleRate: micSampleRate,
     channels: 1,
     encoding: "int16",
     onBuffer: (buffer) => {
@@ -463,8 +408,12 @@ export default function RoleplaySessionScreen({
       }
 
       try {
-        const pcm16 = new Int16Array(buffer.data);
+        let pcm16: Int16Array = new Int16Array(buffer.data);
         if (!pcm16 || pcm16.length === 0) return;
+        // The hardware may not honour the requested rate; convert so the server never guesses.
+        if (buffer.sampleRate && buffer.sampleRate !== micSampleRate) {
+          pcm16 = resampleInt16(pcm16, buffer.sampleRate, micSampleRate);
+        }
 
         // Noise gate RMS threshold matching web client
         let sumSq = 0;
@@ -476,11 +425,7 @@ export default function RoleplaySessionScreen({
         if (rms < 0.005) {
           pcm16.fill(0);
         } else if (rms >= 0.012 && !isBotSpeakingRef.current && isMicOnRef.current) {
-          setIsUserSpeaking(true);
-          if (userSpeakingTimerRef.current) clearTimeout(userSpeakingTimerRef.current);
-          userSpeakingTimerRef.current = setTimeout(() => {
-            setIsUserSpeaking(false);
-          }, 1200);
+          markUserSpeaking(1200);
         }
 
         const uint8 = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
@@ -499,21 +444,30 @@ export default function RoleplaySessionScreen({
   });
 
   // ── Manage Audio Stream Lifecycle ──────────────────────────────────────────
+  // The mic stays up while reconnecting so a network blip does not re-prompt or flicker.
+  const isStreamWanted = (isSessionActive || isReconnecting) && isFocused;
   useEffect(() => {
     let active = true;
 
     async function manageStream() {
-      if (isSessionActive && isFocused && !isEndingSessionRef.current) {
+      if (isStreamWanted && !isEndingSessionRef.current) {
         try {
-          const perm = await requestRecordingPermissionsAsync();
+          const perm = await withSystemPrompt(() => requestRecordingPermissionsAsync());
           if (!perm.granted) {
-            Alert.alert("Permission Required", "Microphone access is needed for roleplay.");
+            showMicDeniedAlert();
             return;
           }
           await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
           if (active) {
             await stream.start();
-            logger.info("[RoleplaySession] 🎙️ Audio stream started (24kHz PCM16)");
+            // Starting the mic can switch the OS audio route to the earpiece / quiet call mode.
+            // Re-assert speaker output so the AI's voice is audible.
+            await setAudioModeAsync({
+              allowsRecording: true,
+              playsInSilentMode: true,
+              shouldRouteThroughEarpiece: false,
+            }).catch(() => {});
+            logger.info(`[RoleplaySession] 🎙️ Audio stream started (${micSampleRate / 1000}kHz PCM16)`);
           }
         } catch (err) {
           logger.warn("[RoleplaySession] Error starting audio stream:", err);
@@ -533,43 +487,51 @@ export default function RoleplaySessionScreen({
         stream.stop();
       } catch {}
     };
-  }, [isSessionActive, isFocused, stream]);
+  }, [isStreamWanted, stream]);
 
-  // ── Clean Up All Session Resources ─────────────────────────────────────────
-  const cleanupSessionResources = useCallback(() => {
+  // ── Tear Down Everything (idempotent) ──────────────────────────────────────
+  const stopHeartbeat = useCallback(() => {
+    if (heartbeatRef.current) {
+      clearInterval(heartbeatRef.current);
+      heartbeatRef.current = null;
+    }
+  }, []);
+
+  /** Detach handlers first so closing our own socket is never mistaken for a lost connection. */
+  const closeSocket = useCallback(() => {
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (!ws) return;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+      ws.close();
+    } catch {}
+  }, []);
+
+  const teardown = useCallback(() => {
     isEndingSessionRef.current = true;
-    setIsSessionActive(false);
-    setIsCameraOn(false);
-    setIsMicOn(false);
+    reconnectingRef.current = false;
+    stopHeartbeat();
+    closeSocket();
     try {
       stream.stop();
     } catch {}
-    if (wsRef.current) {
-      try {
-        wsRef.current.close();
-      } catch {}
-      wsRef.current = null;
-    }
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-    }
-    if (soundRef.current) {
-      try {
-        soundRef.current.remove();
-      } catch {}
-      soundRef.current = null;
-    }
+    // Free the native players for real (not just stop them), so nothing leaks into the next call.
+    botAudioQueueRef.current?.release();
     if (userSpeakingTimerRef.current) {
       clearTimeout(userSpeakingTimerRef.current);
       userSpeakingTimerRef.current = null;
     }
-    setIsUserSpeaking(false);
-  }, [stream]);
+    setIsCameraOn(false);
+    setIsMicOn(false);
+  }, [stream, stopHeartbeat, closeSocket]);
 
   // ── Navigate Safely Back to Roleplay Screen ─────────────────────────────────
   const navigateBackToRoleplay = useCallback(() => {
-    cleanupSessionResources();
-    setIsReadyPromptVisible(false);
+    teardown();
 
     const routes = navigation.getState?.()?.routes || [];
     const hasRoleplay = routes.some((r: any) => r.name === STACK_ROUTES.ROLEPLAY);
@@ -581,93 +543,250 @@ export default function RoleplaySessionScreen({
     } else {
       navigation.navigate(STACK_ROUTES.ROLEPLAY as never);
     }
-  }, [navigation, cleanupSessionResources]);
+  }, [navigation, teardown]);
 
   // ── Cancel Modal / Exit Before Starting ────────────────────────────────────
   const handleCancelPrompt = useCallback(() => {
-    navigateBackToRoleplay();
-  }, [navigateBackToRoleplay]);
+    dispatch({ type: "CANCELLED" }); // the "done" effect below leaves the screen
+  }, []);
 
-  // ── Hardware Back & Navigation Listeners ───────────────────────────────────
-  const triggerDoublePressExit = useCallback(() => {
-    if (isGeneratingAssessment || isEndingSessionRef.current) return;
-    setIsEndModalVisible(true);
-  }, [isGeneratingAssessment]);
+  // ── Lockdown: during the call the only way out is the End Call button ──────
+  const locked = isLockedDown(session);
+  useEffect(() => {
+    try {
+      navigation.setOptions?.({ gestureEnabled: !locked });
+    } catch {}
+  }, [navigation, locked]);
 
   useEffect(() => {
     const onHardwareBack = () => {
-      if (isReadyPromptVisible) {
+      const current = sessionRef.current;
+      if (current.phase === "ready") {
         handleCancelPrompt();
         return true;
       }
-      triggerDoublePressExit();
-      return true;
+      if (isInCall(current)) dispatch({ type: "END_REQUESTED" });
+      return true; // starting / finalizing / finalize_failed: swallow
     };
 
     const backHandler = BackHandler.addEventListener("hardwareBackPress", onHardwareBack);
 
     const unsubscribeBeforeRemove = navigation.addListener("beforeRemove", (e: any) => {
-      if (isEndingSessionRef.current) return;
-      if (isReadyPromptVisible) {
-        cleanupSessionResources();
+      if (isEndingSessionRef.current) return; // we are leaving on purpose
+      const current = sessionRef.current;
+      if (current.phase === "ready") {
+        teardown();
         return;
       }
       e.preventDefault();
-      triggerDoublePressExit();
+      if (isInCall(current)) dispatch({ type: "END_REQUESTED" });
     });
 
     return () => {
       backHandler.remove();
       unsubscribeBeforeRemove();
     };
-  }, [navigation, triggerDoublePressExit, isReadyPromptVisible, handleCancelPrompt, cleanupSessionResources]);
+  }, [navigation, handleCancelPrompt, teardown]);
 
-  // ── Start Session & Initialize WebSocket (triggered by "Ready to Start?" modal) ──
-  const handleStartSession = async () => {
+  // ── Leave the screen when the machine says we are finished ─────────────────
+  useEffect(() => {
+    if (phase === "failed") {
+      isEndingSessionRef.current = true;
+      teardown();
+      if (navigation.canGoBack()) navigation.goBack();
+    } else if (phase === "done" && session.outcome !== "report") {
+      navigateBackToRoleplay();
+    }
+  }, [phase, session.outcome, teardown, navigateBackToRoleplay, navigation]);
+
+  // ── Permissions: ask in context, before connecting, with a way out ─────────
+  const showMicDeniedAlert = () => {
+    Alert.alert(
+      "Microphone access is off",
+      "LucidX needs your microphone so the AI can hear you. You can turn it on in Settings.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Open Settings", onPress: () => Linking.openSettings() },
+      ]
+    );
+  };
+
+  // Returns false if the session cannot start (mic is required; camera is optional).
+  const ensureMediaPermissions = async (): Promise<boolean> => {
+    const mic = await withSystemPrompt(() => requestRecordingPermissionsAsync());
+    if (!mic.granted) {
+      showMicDeniedAlert();
+      return false;
+    }
+    if (isCameraOn && !permission?.granted) {
+      // Do not hold up the connection for the camera prompt; practice works without video.
+      withSystemPrompt(() => requestPermission())
+        .then((cam) => {
+          if (!cam.granted) setIsCameraOn(false);
+        })
+        .catch(() => setIsCameraOn(false));
+    }
+    return true;
+  };
+
+  // ── Realtime socket: messages ──────────────────────────────────────────────
+  /** A finished AI turn arrived. Two audio-less turns in a row means the AI voice is not coming through. */
+  const noteBotTurnEnd = () => {
+    if (turnHadAudioRef.current) {
+      silentTurnsRef.current = 0;
+    } else if (!skipAudioCheckRef.current) {
+      silentTurnsRef.current += 1;
+      if (silentTurnsRef.current >= 2) dispatch({ type: "AUDIO_MISSING" });
+    }
+    turnHadAudioRef.current = false;
+    skipAudioCheckRef.current = false;
+  };
+
+  const handleSocketMessage = (event: any) => {
+    lastServerMsgAtRef.current = Date.now();
     try {
-      setIsStartingSession(true);
-      setIsConnecting(true);
+      const data = JSON.parse(event.data);
 
-      if (!scenario?.scenario_id) {
-        Alert.alert("Error", "No scenario selected.");
-        navigation.goBack();
-        return;
+      switch (data.type) {
+        case "pong":
+          pongSeenRef.current = true;
+          break;
+
+        case "speech_started":
+          // Barge-in: the user started talking, so drop AI audio that was not heard yet.
+          // The interrupted turn may end without audio; that is not a missing-audio failure.
+          if (turnHadAudioRef.current || isBotSpeakingRef.current) skipAudioCheckRef.current = true;
+          botAudioQueueRef.current?.clear();
+          turnHadAudioRef.current = false;
+          setTranscript((prev) => freezeAssistantTurn(prev));
+          markUserSpeaking();
+          break;
+
+        case "audio":
+          if (data.audio) {
+            turnHadAudioRef.current = true;
+            silentTurnsRef.current = 0;
+            botAudioQueueRef.current?.push(data.audio);
+          }
+          break;
+
+        case "transcript_chunk":
+          // AI caption deltas: grow one live line instead of waiting for the full turn.
+          if (data.text) setTranscript((prev) => applyAssistantChunk(prev, data.text));
+          break;
+
+        case "bot_transcription": {
+          const text = (data.text || "").trim();
+          if (text) {
+            setTranscript((prev) => applyAssistantFinal(prev, text));
+            botAudioQueueRef.current?.endTurn();
+            noteBotTurnEnd();
+          }
+          break;
+        }
+
+        case "response.done":
+          botAudioQueueRef.current?.endTurn();
+          break;
+
+        case "user_transcription":
+          // Gemini sends the whole turn so far on every update, OpenAI sends it once.
+          if (data.text) {
+            markUserSpeaking();
+            setTranscript((prev) => applyUserTranscription(prev, String(data.text)));
+          }
+          break;
+
+        case "transcript":
+          if (data.text || data.transcript) {
+            const botText = String(data.transcript || data.text);
+            setTranscript((prev) => applyAssistantFull(prev, botText));
+            noteBotTurnEnd();
+          }
+          break;
+
+        case "error":
+          logger.warn("[RoleplaySession] Server error:", data.message);
+          botAudioQueueRef.current?.clear();
+          break;
+
+        case "session_ended":
+          if (data.transcript && Array.isArray(data.transcript)) {
+            setTranscript(
+              data.transcript.map((m: any) => ({ role: String(m.role), text: String(m.text ?? "") }))
+            );
+          }
+          break;
+
+        default:
+          break;
       }
+    } catch (e) {
+      logger.error("[RoleplaySession] Error parsing WS message:", e);
+    }
+  };
 
-      // 1. Create backend session record
-      const sessionRes = await createRoleplaySession(employeeId, scenario);
-      const createdSessionId = sessionRes?.id;
-      if (!createdSessionId) {
-        Alert.alert("Session Error", "Could not create roleplay session. Please try again.");
-        isEndingSessionRef.current = true;
-        navigation.goBack();
-        return;
+  // ── Realtime socket: connection, heartbeat, reconnect ──────────────────────
+  const handleSocketLostRef = useRef<(ws: WebSocket) => void>(() => {});
+
+  const startHeartbeat = (ws: WebSocket) => {
+    stopHeartbeat();
+    lastServerMsgAtRef.current = Date.now();
+    pongSeenRef.current = false;
+    heartbeatRef.current = setInterval(() => {
+      if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify({ type: "ping" }));
+      } catch {}
+      // Only enforce the timeout once the server has proven it answers pings (older backends don't).
+      if (pongSeenRef.current && Date.now() - lastServerMsgAtRef.current > HEARTBEAT_DEAD_MS) {
+        logger.warn("[RoleplaySession] No server traffic: treating the connection as lost");
+        handleSocketLostRef.current(ws);
       }
-      setSessionId(createdSessionId);
+    }, HEARTBEAT_INTERVAL_MS);
+  };
 
-      // Add opening prompt to transcript if available
-      if (scenario?.initialPrompt) {
-        setTranscript([{ role: "assistant", text: scenario.initialPrompt }]);
-      }
+  /** Open the realtime socket (initial connect or resume) and send the handshake. */
+  const openSocket = async (
+    createdSessionId: string,
+    resume: boolean,
+    prefetchedToken?: Promise<string | null | undefined>
+  ): Promise<WebSocket> => {
+    const token = await (prefetchedToken ?? getFirebaseToken());
+    const wsProtocol = EXPO_API_URL.startsWith("https") ? "wss:" : "ws:";
+    const host = EXPO_API_URL.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    const wsUrl = `${wsProtocol}//${host}/api/roleplay/realtime?token=${token}`;
 
-      // 2. Obtain token and connect WebSocket
-      const token = await getFirebaseToken();
-      const wsProtocol = EXPO_API_URL.startsWith("https") ? "wss:" : "ws:";
-      const host = EXPO_API_URL.replace(/^https?:\/\//, "").replace(/\/$/, "");
-      const wsUrl = `${wsProtocol}//${host}/api/roleplay/realtime?token=${token}`;
+    logger.info(`[RoleplaySession] ${resume ? "Reconnecting" : "Connecting"} WS:`, maskUrl(wsUrl));
 
-      logger.info("[RoleplaySession] Connecting WS:", wsUrl);
+    return new Promise<WebSocket>((resolve, reject) => {
+      let settled = false;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
-      ws.onopen = () => {
-        logger.info("[RoleplaySession] WS connection opened");
-        setIsConnecting(false);
-        setIsReadyPromptVisible(false);
-        setIsStartingSession(false);
-        setIsSessionActive(true);
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(connectTimer);
+        if (wsRef.current === ws) wsRef.current = null;
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          ws.close();
+        } catch {}
+        reject(err);
+      };
+      // A black-holed network never errors: give up so the user (or retry loop) is not stuck.
+      const connectTimer = setTimeout(() => fail(new Error("WebSocket connect timeout")), CONNECT_TIMEOUT_MS);
 
-        // Handshake payload
+      ws.onopen = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(connectTimer);
+        logger.info("[RoleplaySession] WS connection opened");
+
         ws.send(
           JSON.stringify({
             scenarioTitle: scenario.title,
@@ -679,144 +798,137 @@ export default function RoleplaySessionScreen({
             employeeId,
             sessionId: createdSessionId,
             voiceGender,
+            provider: config?.engine || "gemini",
+            // Resume: same session, no new opening line, AI re-seeded from what was already said.
+            resume: resume || undefined,
+            resumeTranscript: resume ? toApiTranscript(freezeAll(transcriptRef.current)) : undefined,
           })
         );
-
-        // Start turn timer
-        timerRef.current = setInterval(() => {
-          setElapsedSeconds((prev) => prev + 1);
-        }, 1000);
+        resolve(ws);
       };
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-
-          switch (data.type) {
-            case "speech_started":
-              setIsUserSpeaking(true);
-              setIsBotSpeaking(false);
-              // Barge-in: interrupt ongoing bot audio
-              if (soundRef.current) {
-                try {
-                  soundRef.current.pause();
-                  soundRef.current.remove();
-                } catch {}
-                soundRef.current = null;
-              }
-              botAudioChunksRef.current = [];
-              break;
-
-            case "audio":
-              if (data.audio) {
-                botAudioChunksRef.current.push(data.audio);
-              }
-              break;
-
-            case "bot_transcription":
-              if (data.text) {
-                const text = data.text.trim();
-                setTranscript((prev) => {
-                  const filtered = prev.filter((m) => m.role !== "assistant_chunk");
-                  const exists = filtered.some((m) => m.role === "assistant" && m.text.trim() === text);
-                  if (exists) return filtered;
-                  return [...filtered, { role: "assistant", text }];
-                });
-                playBotAudioChunks(text);
-              } else {
-                setIsBotSpeaking(false);
-              }
-              break;
-
-            case "user_transcription":
-              if (data.text) {
-                const text = data.text.trim();
-                setIsUserSpeaking(false);
-                setTranscript((prev) => {
-                  const last = prev[prev.length - 1];
-                  if (last && last.role === "user" && last.text === text) return prev;
-                  return [...prev, { role: "user", text }];
-                });
-              }
-              break;
-
-            case "transcript":
-              if (data.text || data.transcript) {
-                const botText = (data.transcript || data.text).trim();
-                setTranscript((prev) => {
-                  const exists = prev.some((m) => m.role === "assistant" && m.text.trim() === botText);
-                  if (exists) return prev;
-                  return [...prev, { role: "assistant", text: botText }];
-                });
-                playBotAudioChunks(botText);
-              }
-              break;
-
-            case "audio_start":
-              setIsBotSpeaking(true);
-              setIsUserSpeaking(false);
-              break;
-
-            case "audio_end":
-              setIsBotSpeaking(false);
-              break;
-
-            case "session_ended":
-              if (data.transcript && Array.isArray(data.transcript)) {
-                setTranscript(data.transcript);
-              }
-              break;
-
-            default:
-              break;
-          }
-        } catch (e) {
-          logger.error("[RoleplaySession] Error parsing WS message:", e);
-        }
-      };
-
+      ws.onmessage = handleSocketMessage;
       ws.onerror = (e) => {
         logger.error("[RoleplaySession] WS Error:", e);
-        setIsConnecting(false);
-        setIsStartingSession(false);
+        fail(e); // after open this is a no-op; onclose follows and reports the loss
       };
-
       ws.onclose = () => {
-        logger.info("[RoleplaySession] WS Closed");
-        setIsConnecting(false);
-        setIsStartingSession(false);
+        if (!settled) fail(new Error("WebSocket closed before open"));
+        else handleSocketLostRef.current(ws);
       };
+    });
+  };
+
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+  /** Try to rejoin the SAME session a few times so the conversation continues undisturbed. */
+  const startReconnect = async () => {
+    if (reconnectingRef.current) return;
+    reconnectingRef.current = true;
+    try {
+      for (let i = 0; i < MAX_RECONNECT_ATTEMPTS; i++) {
+        dispatch({ type: "RECONNECT_ATTEMPT", attempt: i + 1 });
+        await sleep(RECONNECT_DELAYS_MS[i]);
+        const current = sessionRef.current;
+        if (isEndingSessionRef.current || (current.phase !== "reconnecting" && i > 0)) return;
+        if (!current.sessionId) break;
+        try {
+          const ws = await openSocket(current.sessionId, true);
+          if (isEndingSessionRef.current) {
+            closeSocket();
+            return;
+          }
+          silentTurnsRef.current = 0;
+          turnHadAudioRef.current = false;
+          skipAudioCheckRef.current = false;
+          dispatch({ type: "CONNECTED" });
+          startHeartbeat(ws);
+          logger.info("[RoleplaySession] Reconnected to the same session");
+          return;
+        } catch (err) {
+          logger.warn(`[RoleplaySession] Reconnect attempt ${i + 1} failed:`, err);
+        }
+      }
+      if (!isEndingSessionRef.current) dispatch({ type: "RECONNECT_FAILED" });
+    } finally {
+      reconnectingRef.current = false;
+    }
+  };
+
+  const handleSocketLost = (ws: WebSocket) => {
+    if (wsRef.current !== ws) return; // an older socket we already replaced
+    if (isEndingSessionRef.current) return;
+    logger.warn("[RoleplaySession] Connection lost");
+    stopHeartbeat();
+    const wasLive = sessionRef.current.phase === "live";
+    closeSocket();
+    botAudioQueueRef.current?.clear();
+    dispatch({ type: "CONNECTION_LOST" });
+    if (wasLive) startReconnect();
+  };
+  handleSocketLostRef.current = handleSocketLost;
+
+  // ── Start Session & Initialize WebSocket (triggered by "Ready to Start?" modal) ──
+  const handleStartSession = async () => {
+    if (startingRef.current || sessionRef.current.phase !== "ready") return;
+    startingRef.current = true;
+    dispatch({ type: "START_REQUESTED" });
+    isEndingSessionRef.current = false;
+    const t0 = Date.now();
+    const lap = (label: string) => logger.info(`[RoleplaySession] start +${Date.now() - t0}ms ${label}`);
+    try {
+      if (!(await ensureMediaPermissions())) {
+        dispatch({ type: "START_FAILED", reason: "permission_denied" });
+        return;
+      }
+
+      if (!scenario?.scenario_id) {
+        Alert.alert("Error", "No scenario selected.");
+        dispatch({ type: "START_FAILED", reason: "no_scenario" });
+        return;
+      }
+
+      lap("permissions ok");
+
+      // 1. Create the backend session record. The auth token is fetched at the same time
+      // (instead of after it) so the socket can open the moment the session exists.
+      const tokenPromise = getFirebaseToken();
+      tokenPromise.catch(() => {});
+      const sessionRes = await createRoleplaySession(employeeId, scenario);
+      lap("session created");
+      const createdSessionId = sessionRes?.id;
+      if (!createdSessionId) {
+        Alert.alert("Session Error", "Could not create roleplay session. Please try again.");
+        dispatch({ type: "START_FAILED", reason: "session_create_failed" });
+        return;
+      }
+      dispatch({ type: "SESSION_CREATED", sessionId: createdSessionId });
+
+      // 2. Connect. The opening line arrives as a streamed caption from the backend.
+      const ws = await openSocket(createdSessionId, false, tokenPromise);
+      lap("socket open");
+      silentTurnsRef.current = 0;
+      turnHadAudioRef.current = false;
+      skipAudioCheckRef.current = false;
+      dispatch({ type: "CONNECTED" });
+      startHeartbeat(ws);
     } catch (err) {
       logger.error("[RoleplaySession] Setup Error:", err);
-      setIsConnecting(false);
-      setIsStartingSession(false);
+      closeSocket();
+      dispatch({ type: "START_FAILED", reason: "connect_failed" });
       Alert.alert("Connection Failed", "Unable to connect to roleplay service. Please try again.");
+    } finally {
+      startingRef.current = false;
     }
   };
 
   // Cleanup on unmount
   useEffect(() => {
+    isEndingSessionRef.current = false;
     return () => {
-      isEndingSessionRef.current = true;
-      setIsSessionActive(false);
-      setIsCameraOn(false);
-      setIsMicOn(false);
-      try {
-        stream.stop();
-      } catch {}
-      if (wsRef.current) {
-        try {
-          wsRef.current.close();
-        } catch {}
-      }
-      if (timerRef.current) clearInterval(timerRef.current);
-      if (soundRef.current) {
-        try {
-          soundRef.current.remove();
-        } catch {}
-      }
+      teardown();
     };
-  }, [stream]);
+  }, [teardown]);
+
 
   // Speaking Pulse Animation effect
   useEffect(() => {
@@ -836,9 +948,16 @@ export default function RoleplaySessionScreen({
   const handleToggleCamera = async () => {
     if (!isCameraOn) {
       if (!permission?.granted) {
-        const res = await requestPermission();
+        const res = await withSystemPrompt(() => requestPermission());
         if (!res.granted) {
-          Alert.alert("Permission Required", "Camera access is needed for video preview.");
+          Alert.alert(
+            "Camera access is off",
+            "Turn on camera access in Settings to see yourself during practice.",
+            [
+              { text: "Cancel", style: "cancel" },
+              { text: "Open Settings", onPress: () => Linking.openSettings() },
+            ]
+          );
           return;
         }
       }
@@ -848,92 +967,88 @@ export default function RoleplaySessionScreen({
     }
   };
 
-  // Open Themed End Session Confirmation Modal (Image 2 redesign)
-  const handleEndSession = () => {
-    setIsEndModalVisible(true);
-  };
+  // End Call button / back press: ask first. Confirm finishes the session via the effect below.
+  const handleEndSession = () => dispatch({ type: "END_REQUESTED" });
+  const cancelEndSession = () => dispatch({ type: "END_CANCELLED" });
+  const confirmEndSession = () => dispatch({ type: "END_CONFIRMED" });
 
-  // Confirm End Roleplay Session and navigate to Assessment Report
-  const confirmEndSession = async () => {
-    isEndingSessionRef.current = true;
-    setIsSessionActive(false);
-    setIsCameraOn(false);
-    setIsMicOn(false);
-    setIsGeneratingAssessment(true);
-    try {
-      try {
-        stream.stop();
-      } catch {}
-      if (wsRef.current) {
-        try {
-          wsRef.current.send(JSON.stringify({ type: "end_session" }));
-          wsRef.current.close();
-        } catch {}
-        wsRef.current = null;
-      }
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-      }
-      if (soundRef.current) {
-        try {
-          soundRef.current.remove();
-        } catch {}
-        soundRef.current = null;
-      }
+  // ── Finalize: runs every time the machine enters "finalizing" (first try and each retry) ──
+  const elapsedRef = useRef(0);
+  elapsedRef.current = elapsedSeconds;
+  const audioAlertShownRef = useRef(false);
 
-      if (sessionId) {
-        const result = await finishRoleplaySession(
-          sessionId,
-          transcript,
-          elapsedSeconds
+  useEffect(() => {
+    if (phase !== "finalizing") return;
+
+    (async () => {
+      // Tell the server we are done so it persists the transcript, then release everything.
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: "end_session" }));
+        } catch {}
+      }
+      teardown();
+
+      if (sessionRef.current.failReason === "audio_missing" && !audioAlertShownRef.current) {
+        audioAlertShownRef.current = true;
+        Alert.alert(
+          "The AI's voice didn't come through",
+          "We couldn't get audio from the AI, so we ended the call. We're saving what you practised so far."
         );
+      }
 
-        setIsGeneratingAssessment(false);
-        setIsEndModalVisible(false);
+      const sid = sessionRef.current.sessionId;
+      const finalTranscript = toApiTranscript(freezeAll(transcriptRef.current));
+      const elapsed = Math.max(elapsedRef.current, Math.round(elapsedMsRef.current / 1000));
+      try {
+        if (!sid) throw new Error("No session id to finalize");
+        const tFinish = Date.now();
+        const result = await finishRoleplaySession(sid, finalTranscript, elapsed);
+        logger.info(`[RoleplaySession] report ready in ${Date.now() - tFinish}ms`);
 
         const rawAssessment = (result as any)?.data || (result as any)?.assessment || result;
         const normalizedAssessment: RoleplayAssessment = {
-          id: rawAssessment?.id || `assessment-${sessionId}`,
-          overall_score:
-            rawAssessment?.overall_score ?? rawAssessment?.overallScore ?? 0,
+          id: rawAssessment?.id || `assessment-${sid}`,
+          overall_score: rawAssessment?.overall_score ?? rawAssessment?.overallScore ?? 0,
           summary: rawAssessment?.summary || "Roleplay session completed.",
           parameters: rawAssessment?.parameters || [],
           recommendations: rawAssessment?.recommendations || [],
           created_at: rawAssessment?.created_at || new Date().toISOString(),
+          // Talk-to-listen ratio and speaking pace, shown in the full report.
+          metrics: rawAssessment?.metrics,
         };
 
         const sessionPayload: RoleplaySession = {
-          id: sessionId,
+          id: sid,
           employee_id: employeeId,
           scenario_id: scenario?.scenario_id || "",
           scenario_title: scenario?.title || "Roleplay Session",
           scenario_role: scenario?.role || "Learner",
           scenario_difficulty: scenario?.difficulty || "Medium",
-          conversation_transcript: transcript,
-          started_at: new Date(Date.now() - elapsedSeconds * 1000).toISOString(),
+          conversation_transcript: finalTranscript,
+          started_at: new Date(Date.now() - elapsed * 1000).toISOString(),
           completed_at: new Date().toISOString(),
-          duration_seconds: elapsedSeconds,
-          message_count: transcript.length,
+          duration_seconds: elapsed,
+          message_count: finalTranscript.length,
           roleplay_assessments: [normalizedAssessment],
         };
 
-        // Navigate directly to RoleplayReportScreen
+        dispatch({ type: "FINALIZE_SUCCEEDED" });
         navigation.replace(STACK_ROUTES.ROLEPLAY_REPORT as never, {
           session: result?.session || sessionPayload,
           assessment: normalizedAssessment,
+          sessionId: sid,
+          quick: true,
         });
-      } else {
-        setIsGeneratingAssessment(false);
-        setIsEndModalVisible(false);
-        navigateBackToRoleplay();
+      } catch (err) {
+        logger.error("[RoleplaySession] Finalize failed:", err);
+        dispatch({ type: "FINALIZE_FAILED" });
       }
-    } catch (err) {
-      logger.error("[RoleplaySession] End session error:", err);
-      setIsGeneratingAssessment(false);
-      setIsEndModalVisible(false);
-      navigateBackToRoleplay();
-    }
-  };
+    })();
+    // Re-run only when the phase (re)enters "finalizing".
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
 
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -941,316 +1056,231 @@ export default function RoleplaySessionScreen({
     return `${m}:${s < 10 ? "0" : ""}${s}`;
   };
 
-  // Determine avatar initial letter
-  const avatarLetter = (scenario?.role || "Vendor").trim().charAt(0).toUpperCase() || "L";
+  const avatarLetter = userAvatarLetter;
+  const isUserActiveSpeaking = isUserSpeaking && isMicOn;
+  const showLiveCamera = isCameraOn && isInCall(session) && isFocused;
 
-  // ── Dynamic State Configuration for Immersive Agent Atmosphere ──────────────
-  const getAgentCardConfig = () => {
-    if (isBotSpeaking) {
-      return {
-        gradient: ["#3B1873", "#6D28D9", "#4338CA"] as const,
-        borderColor: "rgba(196, 181, 253, 0.5)",
-        accentColor: "#C4B5FD",
-        rippleColor: "rgba(167, 139, 250, 0.35)",
-        pillBg: "rgba(30, 15, 60, 0.7)",
-        pillBorder: "rgba(196, 181, 253, 0.4)",
-        pillText: "#EDE9FE",
-        avatarLetterColor: "#6D28D9",
-        statusLabel: "AI Speaking...",
-        statusBadgeText: "AI Talking",
-        statusBadgeIcon: "volume-high" as const,
-        isSpeaking: true,
-        isListening: false,
-        isAudioDetected: true,
-      };
-    }
+  // ── AI status: drives both the wave and the pill under the timer ───────────
+  const lastEntry = transcript.length > 0 ? transcript[transcript.length - 1] : null;
+  const isThinking = isSessionActive && !isBotSpeaking && !isUserSpeaking && lastEntry?.role === "user";
+  const waveState: AiVoiceWaveState =
+    !isSessionActive || isConnectionLost
+      ? "idle"
+      : isBotSpeaking
+      ? "speaking"
+      : isThinking
+      ? "thinking"
+      : "listening";
 
-    if (isUserSpeaking) {
-      return {
-        gradient: ["#064E3B", "#047857", "#0D9488"] as const,
-        borderColor: "rgba(110, 231, 183, 0.55)",
-        accentColor: "#6EE7B7",
-        rippleColor: "rgba(52, 211, 153, 0.35)",
-        pillBg: "rgba(6, 40, 30, 0.7)",
-        pillBorder: "rgba(110, 231, 183, 0.45)",
-        pillText: "#D1FAE5",
-        avatarLetterColor: "#059669",
-        statusLabel: "Listening to you...",
-        statusBadgeText: "AI Listening",
-        statusBadgeIcon: "microphone" as const,
-        isSpeaking: false,
-        isListening: true,
-        isAudioDetected: true,
-      };
-    }
+  const statusPill = (() => {
+    if (isConnecting) return { label: "Connecting…", dot: "#93C5FD" };
+    if (isReconnecting) return { label: "Reconnecting…", dot: "#FCD34D" };
+    if (isConnectionLost) return { label: "Disconnected", dot: "#FCA5A5" };
+    if (isBotSpeaking) return { label: "AI Speaking", dot: "#A78BFA" };
+    if (!isMicOn) return { label: "Mic Muted", dot: "#FCA5A5" };
+    if (isThinking) return { label: "AI Thinking", dot: "#22D3EE" };
+    return { label: "AI Listening", dot: "#A3E635" };
+  })();
 
-    if (isSessionActive && !isConnecting && !isReadyPromptVisible) {
-      return {
-        gradient: ["#0F172A", "#134E4A", "#064E3B"] as const,
-        borderColor: "rgba(45, 212, 191, 0.35)",
-        accentColor: "#2DD4BF",
-        rippleColor: "rgba(45, 212, 191, 0.2)",
-        pillBg: "rgba(15, 23, 42, 0.7)",
-        pillBorder: "rgba(45, 212, 191, 0.35)",
-        pillText: "#CCFBF1",
-        avatarLetterColor: "#0F766E",
-        statusLabel: "Your turn • Listening",
-        statusBadgeText: "AI Listening",
-        statusBadgeIcon: "ear-hearing" as const,
-        isSpeaking: false,
-        isListening: true,
-        isAudioDetected: false,
-      };
-    }
-
-    if (isConnecting) {
-      return {
-        gradient: ["#1E1B4B", "#312E81", "#1E293B"] as const,
-        borderColor: "rgba(165, 180, 252, 0.3)",
-        accentColor: "#818CF8",
-        rippleColor: "rgba(129, 140, 248, 0.15)",
-        pillBg: "rgba(17, 24, 39, 0.7)",
-        pillBorder: "rgba(165, 180, 252, 0.25)",
-        pillText: "#E0E7FF",
-        avatarLetterColor: "#4F46E5",
-        statusLabel: "Connecting...",
-        statusBadgeText: "Connecting",
-        statusBadgeIcon: "robot-outline" as const,
-        isSpeaking: false,
-        isListening: false,
-        isAudioDetected: false,
-      };
-    }
-
-    // Standby / Waiting to start
-    return {
-      gradient: ["#0F172A", "#1E293B", "#111827"] as const,
-      borderColor: "rgba(255, 255, 255, 0.12)",
-      accentColor: "#94A3B8",
-      rippleColor: "transparent",
-      pillBg: "rgba(15, 23, 42, 0.7)",
-      pillBorder: "rgba(255, 255, 255, 0.15)",
-      pillText: "#94A3B8",
-      avatarLetterColor: "#475569",
-      statusLabel: "Waiting to start",
-      statusBadgeText: "AI Counterpart",
-      statusBadgeIcon: "robot-outline" as const,
-      isSpeaking: false,
-      isListening: false,
-      isAudioDetected: false,
-    };
-  };
-
-  const agentConfig = getAgentCardConfig();
+  // Word-by-word caption: paced to speech while the AI talks, quick catch-up otherwise.
+  const revealedCaption = useCaptionReveal(
+    lastEntry?.text ?? "",
+    `${transcript.length}:${lastEntry?.role ?? ""}`,
+    lastEntry?.role !== "user" && isBotSpeaking ? 3 : null
+  );
+  const captionSpeaker = lastEntry?.role === "user" ? "You" : "AI Role Play";
+  const showCaption = captionsOn && captionVisible && !!lastEntry;
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#0B0F19" />
+    <View style={styles.container}>
+      <StatusBar barStyle="light-content" />
 
-      {/* ── Top Header ─────────────────────────────────────────────────────────── */}
-      <View style={styles.header}>
-        <View style={styles.headerTitleContainer}>
+      <View
+        style={[
+          styles.screen,
+          { paddingTop: Math.max(insets.top, 10) + 8, paddingBottom: Math.max(insets.bottom, 12) + 8 },
+        ]}
+      >
+        {/* ── AI card: timer, status pill, voice wave ───────────────────────── */}
+        <View style={styles.aiCard}>
           <View
-            style={[
-              styles.statusDot,
-              {
-                backgroundColor: isBotSpeaking
-                  ? "#8B5CF6"
-                  : isUserSpeaking
-                  ? "#10B981"
-                  : isConnecting
-                  ? "#3B82F6"
-                  : "#64748B",
-              },
-            ]}
-          />
-          <Text style={styles.headerTitle}>
-            {scenario?.title || "Roleplay Practice"}
-          </Text>
+            style={styles.timerPill}
+            accessible
+            accessibilityRole="timer"
+            accessibilityLabel={`Call time ${formatTimer(elapsedSeconds)}`}
+          >
+            <View style={styles.redLiveDot} />
+            <Text style={styles.timerText}>{formatTimer(elapsedSeconds)}</Text>
+          </View>
+
+          <AiVoiceWave state={waveState} height={96} style={styles.wave} />
+
+          <View style={styles.statusPill} accessibilityLiveRegion="polite">
+            {/* <View style={[styles.statusDot, { backgroundColor: statusPill.dot }]} /> */}
+            <Text style={styles.statusText}>{statusPill.label}</Text>
+          </View>
         </View>
-      </View>
 
-      {/* ── Main Two-Card Video Call Area (Image 4) ───────────────────────────── */}
-      <View style={styles.mainArea}>
-        {/* Top Card: AI / Bot side with Dynamic Adaptive Atmosphere */}
-        <LinearGradient
-          colors={agentConfig.gradient}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={[styles.botCard, { borderColor: agentConfig.borderColor }]}
-        >
-          {/* Floating Call Duration Badge in Top Right Corner */}
-          <View style={styles.botCardTimerBadge}>
-            <MaterialCommunityIcons name="timer-outline" size={13} color="#E0E7FF" />
-            <Text style={styles.botCardTimerText}>{formatTimer(elapsedSeconds)}</Text>
-          </View>
-
-          {/* Floating Live AI Persona / State Badge in Top Left Corner */}
-          <View style={styles.botCardRoleBadge}>
-            <MaterialCommunityIcons
-              name={agentConfig.statusBadgeIcon}
-              size={13}
-              color={agentConfig.accentColor}
-            />
-            <Text style={[styles.botCardRoleBadgeText, { color: agentConfig.accentColor }]}>
-              {agentConfig.statusBadgeText}
-            </Text>
-          </View>
-
-          {/* Central AI Avatar with Multi-Layer Ripple Rings */}
-          <View style={styles.botContent}>
-            <AvatarRippleRings
-              isSpeaking={isBotSpeaking}
-              isListening={isUserSpeaking}
-              color={agentConfig.rippleColor}
-            >
-              <View
-                style={[
-                  styles.avatarContainer,
-                  { borderColor: agentConfig.accentColor },
-                ]}
-              >
-                <View style={styles.avatarInner}>
-                  <Text style={[styles.avatarLetter, { color: agentConfig.avatarLetterColor }]}>
-                    {avatarLetter}
-                  </Text>
-                </View>
-              </View>
-            </AvatarRippleRings>
-
-            <Text style={styles.botRoleName} numberOfLines={2}>
-              {scenario?.role || "AI Evaluator"}
-            </Text>
-
-            {/* Elevated Dynamic Status Pill */}
-            <View
-              style={[
-                styles.speakingStatusPill,
-                {
-                  backgroundColor: agentConfig.pillBg,
-                  borderColor: agentConfig.pillBorder,
-                },
-              ]}
-            >
-              {agentConfig.isSpeaking ? (
-                <>
-                  <AnimatedWaveBars
-                    color="#FFFFFF"
-                    isAnimating={agentConfig.isAudioDetected}
-                  />
-                  <Text style={[styles.speakingStatusText, { color: agentConfig.pillText }]}>
-                    {agentConfig.statusLabel}
-                  </Text>
-                </>
-              ) : agentConfig.isListening ? (
-                <>
-                  <AnimatedWaveBars
-                    color={agentConfig.accentColor}
-                    isAnimating={agentConfig.isAudioDetected}
-                  />
-                  <Text style={[styles.speakingStatusText, { color: agentConfig.pillText }]}>
-                    {agentConfig.statusLabel}
-                  </Text>
-                </>
-              ) : isConnecting ? (
-                <>
-                  <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={[styles.speakingStatusText, { color: agentConfig.pillText }]}>
-                    {agentConfig.statusLabel}
-                  </Text>
-                </>
-              ) : (
-                <>
-                  <View style={[styles.standbyDot, { backgroundColor: agentConfig.accentColor }]} />
-                  <Text style={[styles.speakingStatusText, { color: agentConfig.pillText }]}>
-                    {agentConfig.statusLabel}
-                  </Text>
-                </>
-              )}
-            </View>
-
-            <Text style={styles.botMetaText}>
-              {scenario?.difficulty || "Medium"} Difficulty • {scenario?.tone || "Professional"} Tone
-            </Text>
-          </View>
-        </LinearGradient>
-
-        {/* Bottom Card: User Camera preview side */}
+        {/* ── User card: camera (or avatar) with captions ───────────────────── */}
         <View style={styles.userCard}>
-          {isCameraOn && isSessionActive && isFocused ? (
+          {showLiveCamera ? (
             <CameraView style={StyleSheet.absoluteFill} facing="front" />
           ) : (
-            <View style={styles.cameraOffContainer}>
-              <MaterialCommunityIcons name="camera-off" size={38} color="#64748B" />
-              <Text style={styles.cameraOffText}>Camera is off</Text>
+            <LinearGradient
+              colors={isUserActiveSpeaking ? ["#064E3B", "#0F172A"] : ["#1E293B", "#0B0F19"]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.cameraOff}
+            >
+              <AvatarRippleRings
+                isSpeaking={isUserActiveSpeaking}
+                isListening={false}
+                color={isUserActiveSpeaking ? "rgba(52, 211, 153, 0.4)" : "rgba(148, 163, 184, 0.14)"}
+                ringSize={112}
+              >
+                <View
+                  style={[
+                    styles.avatarContainer,
+                    { borderColor: isUserActiveSpeaking ? "#6EE7B7" : "#94A3B8" },
+                  ]}
+                >
+                  <View style={styles.avatarInner}>
+                    <Text
+                      style={[
+                        styles.avatarLetter,
+                        { color: isUserActiveSpeaking ? "#047857" : "#334155" },
+                      ]}
+                    >
+                      {avatarLetter}
+                    </Text>
+                  </View>
+                </View>
+              </AvatarRippleRings>
+              <View style={styles.cameraOffLabel}>
+                <MaterialCommunityIcons name="video-off-outline" size={15} color="#CBD5E1" />
+                <Text style={styles.cameraOffText}>Camera off</Text>
+              </View>
+            </LinearGradient>
+          )}
+
+          {isConnectionLost ? (
+            <View style={styles.connectionBanner} accessibilityLiveRegion="polite">
+              <MaterialCommunityIcons
+                name={isReconnecting ? "wifi-sync" : "wifi-off"}
+                size={16}
+                color="#FDE68A"
+                style={{ marginRight: 8 }}
+              />
+              <Text style={styles.connectionBannerText}>
+                {isReconnecting
+                  ? `Connection lost. Reconnecting (${session.reconnectAttempt}/${MAX_RECONNECT_ATTEMPTS})...`
+                  : "Connection lost. End the call to get your report."}
+              </Text>
             </View>
-          )}
+          ) : null}
 
-          {/* User badge in corner */}
-          <View style={styles.userBadge}>
-            <View style={styles.userBadgeDot} />
-            <Text style={styles.userBadgeText}>You</Text>
-          </View>
+          {/* Captions: translucent bar, current turn only. */}
+          {showCaption && lastEntry ? (
+            <View
+              style={[styles.captionBar, { maxHeight: Math.round(winHeight * 0.26) }]}
+              pointerEvents="none"
+              accessible
+              accessibilityLabel={`${captionSpeaker}: ${lastEntry.text}`}
+            >
+              <Text
+                style={[
+                  styles.captionSpeaker,
+                  { color: lastEntry.role === "user" ? "#C7D2FE" : "#99F6E4" },
+                ]}
+              >
+                {captionSpeaker}
+              </Text>
+              <ScrollView
+                ref={captionScrollRef}
+                scrollEnabled={false}
+                showsVerticalScrollIndicator={false}
+                onContentSizeChange={() => captionScrollRef.current?.scrollToEnd({ animated: false })}
+              >
+                <Text
+                  style={[
+                    styles.captionText,
+                    { fontSize: captionFontSize, lineHeight: Math.round(captionFontSize * 1.4) },
+                  ]}
+                >
+                  {revealedCaption}
+                </Text>
+              </ScrollView>
+            </View>
+          ) : null}
         </View>
-      </View>
 
-      {/* ── Bottom Controls Bar (Image 1 style) ─────────────────────────────────── */}
-      <View style={styles.bottomControlsBar}>
-        {/* Transcript Button (before mic) */}
-        <TouchableOpacity
-          onPress={() => setIsTranscriptModalVisible(true)}
-          style={styles.controlBtn}
-          activeOpacity={0.8}
-        >
-          <MaterialCommunityIcons
-            name="message-text-outline"
-            size={22}
-            color="#1E1B4B"
-          />
-        </TouchableOpacity>
+        {/* ── Control dock: camera, mic, captions, end call ─────────────────── */}
+        <View style={styles.dock}>
+          <TouchableOpacity
+            onPress={handleToggleCamera}
+            style={[styles.dockBtn, !isCameraOn && styles.dockBtnOff]}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={isCameraOn ? "Turn camera off" : "Turn camera on"}
+            accessibilityState={{ selected: isCameraOn }}
+          >
+            <MaterialCommunityIcons
+              name={isCameraOn ? "video-outline" : "video-off-outline"}
+              size={24}
+              color={isCameraOn ? "#FFFFFF" : "#0F172A"}
+            />
+          </TouchableOpacity>
 
-        {/* Mic Toggle Button */}
-        <TouchableOpacity
-          onPress={() => setIsMicOn(!isMicOn)}
-          style={[styles.controlBtn, !isMicOn && styles.controlBtnMuted]}
-          activeOpacity={0.8}
-        >
-          <MaterialCommunityIcons
-            name={isMicOn ? "microphone" : "microphone-off"}
-            size={22}
-            color={isMicOn ? "#1E1B4B" : "#EF4444"}
-          />
-        </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setIsMicOn(!isMicOn)}
+            style={[styles.dockBtn, !isMicOn && styles.dockBtnOff]}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={isMicOn ? "Mute microphone" : "Unmute microphone"}
+            accessibilityState={{ selected: isMicOn }}
+          >
+            <MaterialCommunityIcons
+              name={isMicOn ? "microphone" : "microphone-off"}
+              size={24}
+              color={isMicOn ? "#FFFFFF" : "#0F172A"}
+            />
+          </TouchableOpacity>
 
-        {/* Camera Toggle Button */}
-        <TouchableOpacity
-          onPress={handleToggleCamera}
-          style={[styles.controlBtn, !isCameraOn && styles.controlBtnOff]}
-          activeOpacity={0.8}
-        >
-          <MaterialCommunityIcons
-            name={isCameraOn ? "camera" : "camera-off"}
-            size={22}
-            color={isCameraOn ? "#1E1B4B" : "#EF4444"}
-          />
-        </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setCaptionsOn((v) => !v)}
+            style={[styles.dockBtn, captionsOn && styles.dockBtnCaptionsOn]}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={captionsOn ? "Turn captions off" : "Turn captions on"}
+            accessibilityState={{ selected: captionsOn }}
+          >
+            <MaterialCommunityIcons
+              name={captionsOn ? "closed-caption" : "closed-caption-outline"}
+              size={26}
+              color={captionsOn ? "#0F172A" : "#FFFFFF"}
+            />
+          </TouchableOpacity>
 
-        {/* End Session Button */}
-        <TouchableOpacity
-          onPress={handleEndSession}
-          style={styles.endCallBtn}
-          activeOpacity={0.85}
-          disabled={isGeneratingAssessment}
-        >
-          {isGeneratingAssessment ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <>
-              <MaterialCommunityIcons name="phone-hangup" size={18} color="#FFFFFF" />
-              <Text style={styles.endCallBtnText}>End Session</Text>
-            </>
-          )}
-        </TouchableOpacity>
+          <TouchableOpacity
+            onPress={handleEndSession}
+            style={styles.endBtn}
+            activeOpacity={0.85}
+            disabled={isGeneratingAssessment}
+            accessibilityRole="button"
+            accessibilityLabel="End call"
+          >
+            {isGeneratingAssessment ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <>
+                <MaterialCommunityIcons name="phone-hangup" size={22} color="#FFFFFF" />
+                <Text style={styles.endBtnText} numberOfLines={1}>
+                  End Call
+                </Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* ── Ready to Start? Prompt Modal ───────────────── */}
@@ -1273,12 +1303,14 @@ export default function RoleplaySessionScreen({
 
             {/* Status Pill */}
             <View style={styles.promptStatusPill}>
-              <View style={styles.promptStatusDot} />
-              <Text style={styles.promptStatusText}>AI Audio Ready</Text>
+              <MaterialCommunityIcons name="robot-outline" size={14} color="#047857" />
+              <Text style={styles.promptStatusText}>AI practice partner</Text>
             </View>
 
             {/* Title */}
-            <Text style={styles.promptTitle}>Ready to Practice?</Text>
+            <Text style={styles.promptTitle} accessibilityRole="header">
+              Ready to practice?
+            </Text>
 
             {/* Scenario Subtitle */}
             <Text style={styles.promptScenarioTitle} numberOfLines={1}>
@@ -1287,7 +1319,7 @@ export default function RoleplaySessionScreen({
 
             {/* Flow Description */}
             <Text style={styles.promptBody}>
-              The AI will greet you first. Once they finish speaking, respond naturally just like a real phone or video call.
+              The AI will greet you first. When it finishes, respond naturally, as you would on a real call. Your voice is processed by an AI service to run the conversation and score it.
             </Text>
 
             {/* Pre-Flight Environment Checklist */}
@@ -1342,118 +1374,46 @@ export default function RoleplaySessionScreen({
               activeOpacity={0.7}
               disabled={isStartingSession}
             >
-              <Text style={styles.promptSecondaryBtnText}>Not now, go back</Text>
+              <Text style={styles.promptSecondaryBtnText}>Not Now</Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
-      {/* ── Conversation Transcript Modal (Image 2) ──────────────────────────── */}
-      <Modal
-        visible={isTranscriptModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setIsTranscriptModalVisible(false)}
-      >
-        <View style={styles.transcriptBackdrop}>
-          <View style={styles.transcriptModalContainer}>
-            <View style={styles.transcriptModalHeader}>
-              <Text style={styles.transcriptModalTitle}>Conversation Transcript</Text>
-              <TouchableOpacity
-                onPress={() => setIsTranscriptModalVisible(false)}
-                style={styles.transcriptModalCloseBtn}
-                activeOpacity={0.7}
-              >
-                <MaterialCommunityIcons name="close" size={22} color="#0F172A" />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView
-              style={styles.transcriptScrollView}
-              contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
-              showsVerticalScrollIndicator={false}
-            >
-              {transcript.length === 0 ? (
-                <Text style={styles.emptyTranscriptText}>No conversation yet.</Text>
-              ) : (
-                transcript.map((msg, idx) => {
-                  const isUser = msg.role === "user";
-                  return (
-                    <View
-                      key={idx}
-                      style={[
-                        styles.transcriptBubble,
-                        isUser ? styles.transcriptUserBubble : styles.transcriptBotBubble,
-                      ]}
-                    >
-                      <Text style={[styles.transcriptBubbleRole, isUser && { color: "#C7D2FE" }]}>
-                        {isUser ? "You" : scenario?.role || "AI Evaluator"}
-                      </Text>
-                      <Text style={[styles.transcriptBubbleText, isUser && { color: "#FFFFFF" }]}>
-                        {msg.text}
-                      </Text>
-                    </View>
-                  );
-                })
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ── End Session Confirmation Modal (Themed replacement for Image 2) ───── */}
-      <Modal
+      {/* ── End call confirmation (turns into a "scoring" state once confirmed) ─── */}
+      <ConfirmSheet
         visible={isEndModalVisible}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={() => {
-          if (!isGeneratingAssessment) setIsEndModalVisible(false);
-        }}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.endModalCard}>
-            <View style={styles.endModalIconCircle}>
-              <MaterialCommunityIcons name="phone-hangup" size={28} color="#EF4444" />
-            </View>
+        icon="phone-hangup"
+        title="End this call?"
+        body="Your conversation will be scored and you'll see your results right away."
+        primaryLabel="End Call & See Results"
+        onPrimary={confirmEndSession}
+        secondaryLabel="Keep Practicing"
+        onSecondary={cancelEndSession}
+        busy={isGeneratingAssessment}
+      />
 
-            <Text style={styles.endModalTitle}>End Roleplay Session?</Text>
-
-            <Text style={styles.endModalBody}>
-              Are you ready to submit your conversation for AI evaluation and view your performance score?
-            </Text>
-
-            <View style={styles.endModalButtonCol}>
-              <TouchableOpacity
-                style={styles.endModalConfirmBtn}
-                onPress={confirmEndSession}
-                activeOpacity={0.85}
-              >
-                <MaterialCommunityIcons name="check-decagram" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                <Text style={styles.endModalConfirmBtnText}>End & Evaluate</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.endModalCancelBtn}
-                onPress={() => setIsEndModalVisible(false)}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.endModalCancelBtnText}>Continue Practice</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
+      {/* ── Report failed: keep the conversation, let the user retry or leave ──── */}
+      <ConfirmSheet
+        visible={phase === "finalize_failed"}
+        icon="cloud-alert"
+        title="We couldn't create your report"
+        body="Your conversation is saved. Check your connection and try again, or leave without a report."
+        primaryLabel="Try Again"
+        onPrimary={() => dispatch({ type: "RETRY_FINALIZE" })}
+        secondaryLabel="Leave Without Report"
+        onSecondary={() => dispatch({ type: "DISCARD" })}
+      />
 
       {/* ── Assessment Loading Overlay ────────────────────────────────────────── */}
-      {isGeneratingAssessment && (
+      {isGeneratingAssessment && !isEndModalVisible && (
         <View style={styles.loadingOverlay}>
           <ActivityIndicator size="large" color="#6366F1" />
           <Text style={styles.loadingText}>Generating evaluation report...</Text>
           <Text style={styles.loadingSubtext}>Please wait while AI analyzes your roleplay session.</Text>
         </View>
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -1463,256 +1423,162 @@ const styles = StyleSheet.create({
     backgroundColor: "#0B0F19",
   },
 
-  // ── Header Bar ─────────────────────────────────────────────────────────────
-  header: {
+  // ── Call layout: AI card / user card / control dock ────────────────────────
+  screen: {
+    flex: 1,
     paddingHorizontal: 16,
-    paddingVertical: 14,
-    backgroundColor: "#111827",
-    borderBottomWidth: 1,
-    borderBottomColor: "#1F2937",
+    gap: 12,
   },
-  headerTitleContainer: {
+  aiCard: {
+    alignItems: "center",
+    paddingTop: 12,
+    paddingBottom: 8,
+    borderRadius: 28,
+    backgroundColor: "rgba(255, 255, 255, 0.06)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.12)",
+    overflow: "hidden",
+  },
+  timerPill: {
     flexDirection: "row",
     alignItems: "center",
-    width: "100%",
+    gap: 7,
+    paddingHorizontal: 12,
+    minHeight: 28,
+    borderRadius: 14,
+    backgroundColor: "rgba(0, 0, 0, 0.35)",
   },
-  statusDot: {
+  redLiveDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    marginRight: 10,
+    backgroundColor: "#EF4444",
   },
-  headerTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#F9FAFB",
-    flex: 1,
-    flexWrap: "wrap",
-  },
-  botCardTimerBadge: {
-    position: "absolute",
-    top: 12,
-    right: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(15, 23, 42, 0.45)",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.15)",
-    zIndex: 10,
-  },
-  botCardTimerText: {
-    fontSize: 12,
-    fontWeight: "600",
+  timerText: {
     color: "#FFFFFF",
-    marginLeft: 5,
+    fontSize: 14,
+    fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },
-
-  // ── Main Video Workspace (Image 4) ─────────────────────────────────────────
-  mainArea: {
-    flex: 1,
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    paddingBottom: 6,
-    gap: 10,
+  statusPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    marginTop: 8,
+    paddingHorizontal: 12,
+    minHeight: 30,
+    // borderRadius: 15,
+    // backgroundColor: "rgba(255, 255, 255, 0.1)",
+    // borderWidth: 1,
+    // borderColor: "rgba(255, 255, 255, 0.14)",
   },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
+  statusText: { color: "#F1F5F9", fontSize: 13, fontWeight: "600" },
+  wave: { marginTop: 4 },
 
-  // Top Card: Bot side with Dynamic Adaptive Atmosphere
-  botCard: {
+  userCard: {
     flex: 1,
-    borderRadius: 20,
-    borderWidth: 1.5,
+    borderRadius: 28,
     overflow: "hidden",
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.1)",
+  },
+  cameraOff: {
+    flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    padding: 16,
-    position: "relative",
   },
-  botCardRoleBadge: {
+  cameraOffLabel: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 4,
+  },
+  cameraOffText: { color: "#CBD5E1", fontSize: 14, fontWeight: "600" },
+  avatarContainer: {
+    width: 92,
+    height: 92,
+    borderRadius: 46,
+    borderWidth: 3,
+    padding: 3,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  avatarInner: {
+    flex: 1,
+    alignSelf: "stretch",
+    borderRadius: 44,
+    backgroundColor: "#F1F5F9",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  avatarLetter: { fontSize: 38, fontWeight: "800" },
+
+  connectionBanner: {
     position: "absolute",
     top: 12,
     left: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(15, 23, 42, 0.55)",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.15)",
-    gap: 5,
-    zIndex: 10,
-  },
-  botCardRoleBadgeText: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.2,
-  },
-  botContent: {
-    alignItems: "center",
-    justifyContent: "center",
-    width: "100%",
-  },
-  avatarContainer: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: "rgba(255, 255, 255, 0.22)",
-    justifyContent: "center",
-    alignItems: "center",
-    borderWidth: 2,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 6,
-  },
-  avatarInner: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
-    backgroundColor: "#FFFFFF",
-    justifyContent: "center",
-    alignItems: "center",
-    shadowColor: "#000",
-    shadowOpacity: 0.15,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  avatarLetter: {
-    fontSize: 40,
-    fontWeight: "800",
-  },
-  botRoleName: {
-    fontSize: 19,
-    fontWeight: "800",
-    color: "#FFFFFF",
-    marginBottom: 6,
-    textAlign: "center",
-    maxWidth: "88%",
-    letterSpacing: -0.2,
-  },
-  speakingStatusPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 20,
-    borderWidth: 1,
-    marginBottom: 8,
-    marginTop: 2,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 6,
-    elevation: 3,
-  },
-  speakingStatusText: {
-    fontSize: 13,
-    fontWeight: "700",
-    letterSpacing: 0.2,
-  },
-  standbyDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    marginRight: 6,
-  },
-  botMetaText: {
-    fontSize: 12,
-    color: "rgba(255, 255, 255, 0.75)",
-    fontWeight: "500",
-    marginTop: 2,
-  },
-
-  // Bottom Card: User Camera side
-  userCard: {
-    flex: 1,
-    backgroundColor: "#000000",
-    borderRadius: 16,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "#1F2937",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  cameraOffContainer: {
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  cameraOffText: {
-    color: "#94A3B8",
-    fontSize: 14,
-    fontWeight: "500",
-    marginTop: 8,
-  },
-  userBadge: {
-    position: "absolute",
-    bottom: 12,
     right: 12,
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(15, 23, 42, 0.75)",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 12,
-    gap: 4,
+    backgroundColor: "rgba(120, 53, 15, 0.85)",
   },
-  userBadgeDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: "#10B981",
-  },
-  userBadgeText: {
-    color: "#FFFFFF",
-    fontSize: 11,
-    fontWeight: "600",
-  },
+  connectionBannerText: { flex: 1, color: "#FEF3C7", fontSize: 13, fontWeight: "600" },
 
-  // ── Bottom Controls Bar (Image 1 style) ───────────────────────────────────
-  bottomControlsBar: {
+  captionBar: {
+    position: "absolute",
+    left: 12,
+    right: 12,
+    bottom: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 16,
+    backgroundColor: "rgba(11, 15, 25, 0.72)",
+  },
+  captionSpeaker: {
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+    marginBottom: 3,
+  },
+  captionText: { color: "#F8FAFC", fontWeight: "500" },
+
+  dock: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-around",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    backgroundColor: "#111827",
-    borderTopWidth: 1,
-    borderTopColor: "#1F2937",
+    gap: 10,
+    padding: 10,
+    borderRadius: 40,
+    backgroundColor: "rgba(255, 255, 255, 0.08)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.14)",
   },
-  controlBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: "#E2E8F0",
+  dockBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "rgba(255, 255, 255, 0.16)",
     justifyContent: "center",
     alignItems: "center",
   },
-  controlBtnMuted: {
-    backgroundColor: "#FEE2E2",
-  },
-  controlBtnOff: {
-    backgroundColor: "#FEE2E2",
-  },
-  endCallBtn: {
+  dockBtnOff: { backgroundColor: "#FFFFFF" },
+  dockBtnCaptionsOn: { backgroundColor: "#22D3EE" },
+  endBtn: {
+    flex: 1,
+    minWidth: 96,
+    height: 52,
+    borderRadius: 26,
     flexDirection: "row",
+    gap: 8,
+    justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#EF4444",
-    paddingHorizontal: 20,
-    paddingVertical: 13,
-    borderRadius: 24,
-    gap: 6,
+    backgroundColor: "#DC2626",
   },
-  endCallBtnText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "700",
-  },
+  endBtnText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
 
   // ── Ready to Start? Prompt Modal ───────────────────────────────────────────
   modalBackdrop: {
@@ -1791,9 +1657,9 @@ const styles = StyleSheet.create({
     backgroundColor: "#10B981",
   },
   promptStatusText: {
-    fontSize: 11.5,
-    fontWeight: "700",
-    color: "#059669",
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#047857",
   },
   promptTitle: {
     fontSize: 20,
@@ -1811,10 +1677,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   promptBody: {
-    fontSize: 12.5,
-    color: "#64748B",
+    fontSize: 14,
+    color: "#475569",
     textAlign: "center",
-    lineHeight: 18,
+    lineHeight: 20,
     marginBottom: 14,
     paddingHorizontal: 4,
   },
@@ -1845,13 +1711,13 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   checkTitle: {
-    fontSize: 12.5,
-    fontWeight: "700",
+    fontSize: 14,
+    fontWeight: "600",
     color: "#1E293B",
   },
   checkSub: {
-    fontSize: 11,
-    color: "#64748B",
+    fontSize: 13,
+    color: "#475569",
     marginTop: 1,
   },
   checkDivider: {
@@ -1892,151 +1758,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   promptSecondaryBtnText: {
-    color: "#64748B",
-    fontSize: 12.5,
-    fontWeight: "600",
-  },
-
-  // ── End Session Confirmation Modal (Themed replacement for Image 2) ────────
-  endModalCard: {
-    width: "100%",
-    maxWidth: 340,
-    backgroundColor: "#1E293B",
-    borderRadius: 24,
-    padding: 24,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#334155",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.5,
-    shadowRadius: 20,
-    elevation: 10,
-  },
-  endModalIconCircle: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: "rgba(239, 68, 68, 0.15)",
-    borderWidth: 1,
-    borderColor: "rgba(239, 68, 68, 0.3)",
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: 14,
-  },
-  endModalTitle: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#FFFFFF",
-    marginBottom: 8,
-    textAlign: "center",
-  },
-  endModalBody: {
-    fontSize: 14,
-    color: "#94A3B8",
-    textAlign: "center",
-    lineHeight: 20,
-    marginBottom: 22,
-  },
-  endModalButtonCol: {
-    width: "100%",
-    gap: 10,
-  },
-  endModalConfirmBtn: {
-    width: "100%",
-    height: 48,
-    backgroundColor: "#EF4444",
-    borderRadius: 14,
-    flexDirection: "row",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  endModalConfirmBtnText: {
-    color: "#FFFFFF",
+    color: "#475569",
     fontSize: 15,
-    fontWeight: "700",
-  },
-  endModalCancelBtn: {
-    width: "100%",
-    height: 46,
-    backgroundColor: "transparent",
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "#475569",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  endModalCancelBtnText: {
-    color: "#E2E8F0",
-    fontSize: 14,
     fontWeight: "600",
-  },
-
-  // ── Conversation Transcript Modal (Image 2) ────────────────────────────────
-  transcriptBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.5)",
-    justifyContent: "flex-end",
-  },
-  transcriptModalContainer: {
-    backgroundColor: "#FFFFFF",
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    maxHeight: "80%",
-    minHeight: "50%",
-  },
-  transcriptModalHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: "#E2E8F0",
-  },
-  transcriptModalTitle: {
-    fontSize: 17,
-    fontWeight: "700",
-    color: "#0F172A",
-  },
-  transcriptModalCloseBtn: {
-    padding: 4,
-  },
-  transcriptScrollView: {
-    flex: 1,
-  },
-  emptyTranscriptText: {
-    textAlign: "center",
-    color: "#94A3B8",
-    marginTop: 30,
-    fontSize: 14,
-  },
-  transcriptBubble: {
-    maxWidth: "85%",
-    padding: 12,
-    borderRadius: 16,
-    marginBottom: 10,
-  },
-  transcriptUserBubble: {
-    alignSelf: "flex-end",
-    backgroundColor: "#3B82F6",
-    borderBottomRightRadius: 4,
-  },
-  transcriptBotBubble: {
-    alignSelf: "flex-start",
-    backgroundColor: "#F1F5F9",
-    borderBottomLeftRadius: 4,
-  },
-  transcriptBubbleRole: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#64748B",
-    marginBottom: 4,
-  },
-  transcriptBubbleText: {
-    fontSize: 14,
-    color: "#0F172A",
-    lineHeight: 20,
   },
 
   // ── Loading Overlay ────────────────────────────────────────────────────────

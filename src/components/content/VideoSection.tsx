@@ -5,7 +5,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  Dimensions,
+  useWindowDimensions,
   StatusBar,
   Platform,
   Modal,
@@ -82,7 +82,7 @@ export default function VideoSection({
   const isScrubbingRef = useRef(false);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [screenDims, setScreenDims] = useState(Dimensions.get("window"));
+  const screenDims = useWindowDimensions();
   const [showControls, setShowControls] = useState(true);
   const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const insets = useSafeAreaInsets();
@@ -250,6 +250,7 @@ export default function VideoSection({
       return;
     }
 
+    let cancelled = false;
     const wasPlaying = isPlaying;
     const currentPosSec = positionMs > 0 ? positionMs / 1000 : 0;
 
@@ -259,27 +260,25 @@ export default function VideoSection({
     setIsTransitioning(true);
     setIsBuffering(true);
 
-    try {
-      if (wasPlaying) {
-        try {
-          player.pause();
-        } catch {}
-      }
-      player.replace(activeVideoUrl);
-    } catch (err) {
+    if (wasPlaying) {
+      try {
+        player.pause();
+      } catch {}
+    }
+
+    player.replaceAsync(activeVideoUrl).catch((err) => {
+      if (cancelled) return;
       console.warn("[VideoSection] Failed to replace video source:", err);
+      pendingWasPlayingRef.current = false;
+      pendingSeekPosRef.current = null;
       setIsTransitioning(false);
       setIsBuffering(false);
-    }
-  }, [activeVideoUrl, player]);
-
-  // Track screen size changes (orientation flips)
-  useEffect(() => {
-    const sub = Dimensions.addEventListener("change", ({ window }) => {
-      setScreenDims(window);
     });
-    return () => sub.remove();
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeVideoUrl, player]);
 
   // Auto-hide controls after 3s in fullscreen
   const resetControlsTimer = useCallback(() => {
@@ -370,7 +369,7 @@ export default function VideoSection({
     }
   };
 
-  const SCREEN_W = Dimensions.get("window").width;
+  const SCREEN_W = screenDims.width;
   const PLAYER_W = SCREEN_W - 64;
   const PLAYER_H = Math.round(PLAYER_W * (9 / 16));
   const fsW = screenDims.width;

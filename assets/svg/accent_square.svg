@@ -1,0 +1,6 @@
+<svg version="1.2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768 1024" width="768" height="1024">
+	<style>
+		.s0 { fill: #cbdbf5 } 
+	</style>
+	<path id="accent_square" class="s0" d="m512 768h256v256h-256z"/>
+</svg>

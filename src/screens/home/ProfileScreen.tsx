@@ -21,18 +21,12 @@ import { User } from "../../api/users/Dto";
 import FeedbackCard from "../../components/feedback/FeedbackCard";
 import RefreshSpinner from "../../components/pullToRefresh/RefreshSpinner";
 import SignOutModal from "../../components/modals/SignOutModal";
-
-function toE164(rawPhone: string): string {
-  const digits = rawPhone.replace(/[^\d]/g, "");
-  if (digits.length === 10) return `+91${digits}`;
-  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
-  if (digits.length === 11 && digits.startsWith("0"))
-    return `+91${digits.slice(1)}`;
-  return rawPhone.startsWith("+") ? rawPhone : `+91${digits}`;
-}
+import { toE164Phone } from "../../utils/countries";
+import { maskPhone } from "../../utils/sanitizer";
+import { openPrivacyPolicy } from "../../utils/legalLinks";
 
 export default function ProfileScreen() {
-  const { phoneNumber, cachedUser, logout } = useAuth();
+  const { phoneNumber, selectedCountry, cachedUser, logout } = useAuth();
   const navigation = useNavigation<any>();
   const [showSignOutModal, setShowSignOutModal] = useState(false);
 
@@ -106,13 +100,14 @@ export default function ProfileScreen() {
   const fetchUserData = useCallback(async (showSpinner = true) => {
     if (showSpinner) setLoading(true);
     try {
-      if (phoneNumber) {
-        const normalizedPhone = toE164(phoneNumber);
+      const targetPhone = cachedUser?.phone || phoneNumber;
+      if (targetPhone) {
+        const normalizedPhone = toE164Phone(targetPhone, selectedCountry);
         const response = await getUserByPhone(normalizedPhone);
         if (response?.user) {
           setUser(response.user);
         } else {
-          console.warn("[ProfileScreen] No user found for", normalizedPhone);
+          console.warn("[ProfileScreen] No user found for", maskPhone(normalizedPhone));
         }
       }
     } catch (error) {
@@ -120,7 +115,7 @@ export default function ProfileScreen() {
     } finally {
       setLoading(false);
     }
-  }, [phoneNumber]);
+  }, [cachedUser?.phone, phoneNumber, selectedCountry]);
 
   useEffect(() => {
     fetchUserData(true);
@@ -305,8 +300,9 @@ export default function ProfileScreen() {
             color="#64748B"
           />
           <Text style={styles.adminNoticeText}>
-            Profile details are managed by your administrator. Contact admin to
-            update information.
+            Your account, profile details, and account deletion are managed by
+            your organization's administrator. Contact your admin to update or
+            delete your account.
           </Text>
         </View>
 
@@ -322,6 +318,14 @@ export default function ProfileScreen() {
 
         {/* Version Footer */}
         <View style={styles.versionFooter}>
+          <TouchableOpacity
+            onPress={() => openPrivacyPolicy()}
+            activeOpacity={0.7}
+            accessibilityRole="link"
+            style={styles.privacyPolicyBtn}
+          >
+            <Text style={styles.privacyPolicyText}>Privacy Policy</Text>
+          </TouchableOpacity>
           <Text style={styles.versionText}>
             Version {Constants.expoConfig?.version ?? "1.0.0"}
           </Text>
@@ -500,6 +504,16 @@ const styles = StyleSheet.create({
     marginTop: 24,
     alignItems: "center",
     justifyContent: "center",
+    gap: 8,
+  },
+  privacyPolicyBtn: {
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+  },
+  privacyPolicyText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#4F46E5",
   },
   versionText: {
     fontSize: 12,
@@ -524,6 +538,42 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "600",
     color: "#EF4444",
+  },
+  manageAccountContainer: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    alignItems: "center",
+  },
+  manageAccountToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    gap: 4,
+  },
+  manageAccountToggleText: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#94A3B8",
+  },
+  deleteAccountButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "100%",
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    marginTop: 6,
+    borderRadius: 12,
+    backgroundColor: "#FFF5F5",
+    borderWidth: 1,
+    borderColor: "#FECACA",
+  },
+  deleteAccountText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#DC2626",
   },
 
   header: {

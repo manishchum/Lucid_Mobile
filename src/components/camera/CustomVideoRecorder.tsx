@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
+  Linking,
   Platform,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -128,7 +129,9 @@ export default function CustomVideoRecorder({
     return `${m}:${sec}`;
   };
 
-  const permissionDenied = camPerm && !camPerm.granted && !camPerm.canAskAgain;
+  const permissionDenied =
+    (camPerm && !camPerm.granted && !camPerm.canAskAgain) ||
+    (micPerm && !micPerm.granted && !micPerm.canAskAgain);
 
   return (
     <Modal
@@ -151,6 +154,12 @@ export default function CustomVideoRecorder({
                   Camera & microphone access is required to record video. Please
                   enable it in your device Settings.
                 </Text>
+                <TouchableOpacity
+                  style={styles.closeLink}
+                  onPress={() => Linking.openSettings().catch(() => {})}
+                >
+                  <Text style={styles.closeLinkText}>Open Settings</Text>
+                </TouchableOpacity>
                 <TouchableOpacity style={styles.closeLink} onPress={onClose}>
                   <Text style={styles.closeLinkText}>Close</Text>
                 </TouchableOpacity>

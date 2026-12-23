@@ -5,6 +5,8 @@ import { logger } from "./UnifiedLogger";
 import { offlineQueue } from "./offlineQueue";
 import { clearInFlightRequests, JWT_TOKEN_KEY } from "../api/users/Request";
 import { clearHooksMemoryCaches } from "../api/users/hooksCache";
+import { getMobileDeviceId, setCachedDeviceId } from "./deviceId";
+import { HAS_LOGGED_IN_KEY, HAS_SEEN_WELCOME_KEY } from "../constants/theme";
 
 /**
  * Purges and invalidates ALL mobile local caches when a user signs out:
@@ -47,6 +49,24 @@ export async function purgeAllMobileLocalCache(): Promise<void> {
   }
 
   // 5. Purge persistent storage (MMKV + memory map + AsyncStorage completely)
+  // Preserve persistent device UUID and per-user onboarding completion flags across logins.
+  let preservedDeviceId: string | null = null;
+  let preservedOnboardingUsers: string | null = null;
+  let preservedNotifSkippedUsers: string | null = null;
+  let preservedHasSeenWelcome: string | null = null;
+  let preservedHasLoggedIn: string | null = null;
+  try {
+    preservedDeviceId = await getMobileDeviceId();
+    preservedOnboardingUsers =
+      appStorage.getString("@onboarding_completed_users") ??
+      (await AsyncStorage.getItem("@onboarding_completed_users"));
+    preservedNotifSkippedUsers =
+      appStorage.getString("@notifications_skipped_users") ??
+      (await AsyncStorage.getItem("@notifications_skipped_users"));
+    preservedHasSeenWelcome = await AsyncStorage.getItem(HAS_SEEN_WELCOME_KEY);
+    preservedHasLoggedIn = await AsyncStorage.getItem(HAS_LOGGED_IN_KEY);
+  } catch {}
+
   try {
     await appStorage.clearAll();
     logger.info("[CacheManager] ✅ appStorage (MMKV + Memory) and AsyncStorage completely purged.");
@@ -58,6 +78,24 @@ export async function purgeAllMobileLocalCache(): Promise<void> {
     } catch (fallbackErr) {
       logger.error("[CacheManager] Fallback AsyncStorage.clear() also failed:", fallbackErr);
     }
+  }
+
+  if (preservedDeviceId) {
+    setCachedDeviceId(preservedDeviceId);
+  }
+  if (preservedOnboardingUsers) {
+    appStorage.setString("@onboarding_completed_users", preservedOnboardingUsers);
+    AsyncStorage.setItem("@onboarding_completed_users", preservedOnboardingUsers).catch(() => {});
+  }
+  if (preservedNotifSkippedUsers) {
+    appStorage.setString("@notifications_skipped_users", preservedNotifSkippedUsers);
+    AsyncStorage.setItem("@notifications_skipped_users", preservedNotifSkippedUsers).catch(() => {});
+  }
+  if (preservedHasSeenWelcome) {
+    AsyncStorage.setItem(HAS_SEEN_WELCOME_KEY, preservedHasSeenWelcome).catch(() => {});
+  }
+  if (preservedHasLoggedIn) {
+    AsyncStorage.setItem(HAS_LOGGED_IN_KEY, preservedHasLoggedIn).catch(() => {});
   }
 
   logger.info("[CacheManager] 🎉 Complete mobile local cache purge completed successfully.");

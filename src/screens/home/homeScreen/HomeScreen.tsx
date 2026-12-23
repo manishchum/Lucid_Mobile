@@ -16,6 +16,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useFocusEffect } from "@react-navigation/native";
 import Svg, { Circle } from "react-native-svg";
 import { useAuth } from "../../../contex/AuthContext";
+import { useNotifications } from "../../../contex/NotificationContext";
 import { useActiveSprint } from "../../../contex/ActiveSprintContext";
 import { useGetUserByPhone, useGetDashboardSummary } from "../../../api/users";
 import { eventBus } from "../../../utils/EventBus";
@@ -161,7 +162,15 @@ const styles = createStyles();
 
 // ── Main screen ────────────────────────────────────────────────────────────────
 export default function HomeScreen({ navigation, route }: { navigation: any; route?: any }) {
-  const { cachedUser, phoneNumber } = useAuth();
+  const {
+    cachedUser,
+    phoneNumber,
+    notificationsSkipped,
+    clearNotificationsSkipped,
+  } = useAuth();
+  const { hasNotificationPermission, requestNotificationPermission } =
+    useNotifications();
+  const [notifBannerDismissed, setNotifBannerDismissed] = React.useState(false);
   const initialTab = route?.params?.initialTab;
 
   // ── Screen capture protection (blocks screenshots + recording) ──────────────
@@ -625,6 +634,113 @@ export default function HomeScreen({ navigation, route }: { navigation: any; rou
               </View>
             </View>
           </View>
+
+          {/* ── NOTIFICATION RE-PROMPT (if previously skipped) ───────────── */}
+          {notificationsSkipped &&
+          !hasNotificationPermission &&
+          !notifBannerDismissed ? (
+            <View
+              style={{
+                marginHorizontal: 16,
+                marginTop: 12,
+                backgroundColor: "#EFF6FF",
+                borderWidth: 1,
+                borderColor: "#BFDBFE",
+                borderRadius: 14,
+                padding: 14,
+                flexDirection: "row",
+                alignItems: "center",
+              }}
+            >
+              <View
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 10,
+                  backgroundColor: "#FFFFFF",
+                  justifyContent: "center",
+                  alignItems: "center",
+                  marginRight: 12,
+                }}
+              >
+                <MaterialCommunityIcons
+                  name="bell-ring-outline"
+                  size={20}
+                  color="#2563EB"
+                />
+              </View>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <Text
+                  style={{
+                    fontSize: 14,
+                    fontWeight: "700",
+                    color: "#0F172A",
+                    marginBottom: 2,
+                  }}
+                >
+                  Turn on notifications
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    color: "#475569",
+                    lineHeight: 16,
+                  }}
+                >
+                  Get sprint deadlines and coach feedback
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={async () => {
+                  const granted = await requestNotificationPermission();
+                  if (granted) {
+                    await clearNotificationsSkipped();
+                  } else {
+                    setNotifBannerDismissed(true);
+                  }
+                }}
+                style={{
+                  backgroundColor: "#2563EB",
+                  paddingHorizontal: 14,
+                  minHeight: 36,
+                  borderRadius: 10,
+                  justifyContent: "center",
+                  alignItems: "center",
+                  marginRight: 6,
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Enable notifications"
+              >
+                <Text
+                  style={{
+                    color: "#FFFFFF",
+                    fontSize: 13,
+                    fontWeight: "700",
+                  }}
+                >
+                  Enable
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setNotifBannerDismissed(true)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={{
+                  width: 32,
+                  height: 32,
+                  justifyContent: "center",
+                  alignItems: "center",
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss notification prompt"
+              >
+                <MaterialCommunityIcons
+                  name="close"
+                  size={18}
+                  color="#64748B"
+                />
+              </TouchableOpacity>
+            </View>
+          ) : null}
 
           {/* ── QUICK STATS ─────────────────────────────────────────── */}
           <View style={styles.sectionWrapper}>

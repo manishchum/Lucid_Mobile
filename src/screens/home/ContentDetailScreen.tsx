@@ -17,10 +17,11 @@ import VideoSection from '../../components/content/VideoSection';
 import AIAssistantSection from '../../components/content/AIAssistantSection';
 import { useModuleTranslation } from '../../hooks/useModuleTranslation';
 import ModuleLanguageSelector from '../../components/content/ModuleLanguageSelector';
+import TranslationRetryBanner from '../../components/content/TranslationRetryBanner';
 
 export default function ContentDetailScreen({ route, navigation }: any) {
   const insets = useSafeAreaInsets();
-  const mainScrollRef = useRef<ScrollView>(null);
+  const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [expanded, setExpanded] = useState<string | null>('core');
   const [lang, setLang] = useState<string>('en');
@@ -87,7 +88,7 @@ export default function ContentDetailScreen({ route, navigation }: any) {
 
   const primaryModule = modules?.[0] ?? null;
 
-  const { isTranslating, translatedSections, translatedFlashcards } = useModuleTranslation(
+  const { isTranslating, translationError, retryTranslation, translatedSections, translatedFlashcards } = useModuleTranslation(
     originalModuleId || null,
     primaryModule?.content ?? null,
     primaryModule?.flashcard_data ?? null,
@@ -184,6 +185,11 @@ export default function ContentDetailScreen({ route, navigation }: any) {
           </View>
 
           {/* Accordion Sections */}
+          <TranslationRetryBanner
+            visible={translationError && !isTranslating && lang !== 'en'}
+            isTranslating={isTranslating}
+            onRetry={retryTranslation}
+          />
           <View style={styles.accordionList}>
             <CoreContentSection
               isExpanded={expanded === 'core'}

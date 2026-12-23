@@ -2,30 +2,31 @@
   "expo": {
     "name": "LucidX",
     "slug": "lucid-mobile",
-    "version": "1.4.2",
+    "version": "1.4.9",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#FFFFFF"
-    },
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "com.workfloww.lucidmobile",
       "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
         "UIBackgroundModes": [
           "audio"
         ],
-        "NSSpeechRecognitionUsageDescription": "Allow LucidX to recognize your speech.",
-        "NSMicrophoneUsageDescription": "Allow LucidX to access your microphone for speech recognition."
-      }
+        "NSSpeechRecognitionUsageDescription": "LucidX uses speech recognition to transcribe your spoken responses during AI roleplay practice and coaching drills.",
+        "NSMicrophoneUsageDescription": "LucidX uses your microphone so the AI roleplay partner can hear you and score your practice conversation.",
+        "NSCameraUsageDescription": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent.",
+        "NSPhotoLibraryUsageDescription": "LucidX accesses your photo library so you can crop and attach photos for training task submissions.",
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "associatedDomains": [
+        "applinks:*.workfloww.ai",
+        "applinks:lucid.workfloww.ai"
+      ]
     },
     "android": {
-      "versionCode": 33,
+      "versionCode": 40,
       "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
@@ -33,7 +34,6 @@
       },
       "package": "com.workfloww.lucidmobile",
       "googleServicesFile": "./google-services.json",
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.ACCESS_NETWORK_STATE",
@@ -42,7 +42,8 @@
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS"
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.CAMERA"
       ],
       "blockedPermissions": [
         "android.permission.ACTIVITY_RECOGNITION",
@@ -51,37 +52,94 @@
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "*.workfloww.ai",
+              "pathPrefix": "/content-library/share"
+            },
+            {
+              "scheme": "https",
+              "host": "lucid.workfloww.ai",
+              "pathPrefix": "/content-library/share"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
       ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "useFrameworks": "dynamic"
+          },
+          "android": {
+            "kotlinVersion": "2.4.0"
+    }
+        }
+      ],
+      "./plugins/withAndroidProguard",
       "@react-native-firebase/app",
       "@react-native-firebase/auth",
       "expo-screen-orientation",
-      "expo-image-picker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "LucidX accesses your photo library so you can crop and attach photos for training task submissions.",
+          "cameraPermission": "LucidX uses your camera to take photos for training task submissions."
+        }
+      ],
       "@react-native-firebase/messaging",
       "expo-font",
       "expo-video",
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Allow LucidX to access your microphone for speech recognition.",
-          "speechRecognitionPermission": "Allow LucidX to recognize your speech."
+          "microphonePermission": "LucidX uses your microphone so the AI roleplay partner can hear you and score your practice conversation.",
+          "speechRecognitionPermission": "LucidX uses speech recognition to transcribe your spoken responses during AI roleplay practice and coaching drills."
         }
       ],
       "expo-secure-store",
       "expo-sharing",
       "expo-status-bar",
-      "expo-splash-screen",
-      "expo-audio"
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#FFFFFF"
+        }
+      ],
+      "expo-audio",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "LucidX shows your front camera during roleplay practice so you can see yourself. Video is not recorded or sent."
+        }
+      ],
+      "expo-observe",
+      "expo-asset",
+      "expo-web-browser"
     ],
     "extra": {
       "eas": {
         "projectId": "89d21f55-7e01-46f0-9721-9f70ee23077d"
       }
     },
-    "owner": "anshgahois-team"
+    "owner": "anshgahois-team",
+    "scheme": "lucidx"
   }
 }

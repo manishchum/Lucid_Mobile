@@ -8,23 +8,30 @@ import {
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
-  Dimensions,
-  ActivityIndicator,
   useWindowDimensions,
+  ActivityIndicator,
+  BackHandler,
+  StatusBar,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { STACK_ROUTES, APP_ROUTES } from "../../navigations/Routes";
 import { safeHaptics } from "../../utils/haptics";
 import { useAuth } from "../../contex/AuthContext";
 import { useNetworkStatus } from "../../hooks/network/useNetworkStatus";
 import NoInternetModal from "../../components/networkModal/NetworkModal";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { formatDisplayPhone } from "../../utils/countries";
 
-const { width } = Dimensions.get("window");
-
-export default function OTPScreen({ navigation }: { navigation: any }) {
+export default function OTPScreen() {
+  const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const { phoneNumber, verifyOTP, sendOTP } = useAuth();
+  const { phoneNumber, selectedCountry, setOtpStep, verifyOTP, sendOTP } =
+    useAuth();
+
+  const displayPhone =
+    formatDisplayPhone(phoneNumber, selectedCountry) ||
+    (phoneNumber
+      ? `${selectedCountry?.dialCode || ""} ${phoneNumber}`.trim()
+      : "your mobile number");
 
   const [otp, setOtp] = useState("");
   const [error, setError] = useState("");
@@ -35,7 +42,7 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
   const [showNoInternet, setShowNoInternet] = useState(false);
 
   const isOnline = useNetworkStatus();
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Focus input on mount
@@ -44,6 +51,15 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
       inputRef.current?.focus();
     }, 500);
   }, []);
+
+  // Allow hardware back button to return to phone input step
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      setOtpStep(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [setOtpStep]);
 
   // Timer Logic — ref-tracked to prevent double-fire on re-mount
   useEffect(() => {
@@ -68,7 +84,7 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
     setIsLoading(true);
     setError("");
 
-    const result = await verifyOTP(code, phoneNumber);
+    const result = await verifyOTP(code, phoneNumber, selectedCountry);
 
     if (!result.success) {
       safeHaptics.errorNotification();
@@ -107,19 +123,29 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
     }
   };
 
+  const handleChangePhone = () => {
+    if (isLoading) return;
+    safeHaptics.selection();
+    setOtpStep(false);
+  };
+
   const handleResend = async () => {
     if (timer > 0) return;
     if (isOnline === false) {
       setShowNoInternet(true);
       return;
     }
-    setTimer(30);
     setError("");
     setRemainingAttempts(null);
     setIsInvalidated(false);
     setOtp("");
-    const res = await sendOTP(phoneNumber);
-    if (!res.success) {
+    const res = await sendOTP(phoneNumber, selectedCountry);
+    if (res.success) {
+      setTimer(res.retryAfter ?? 30);
+    } else {
+      if (res.retryAfter) {
+        setTimer(res.retryAfter);
+      }
       setError(res.message || "Failed to resend OTP. Please try again.");
     }
   };
@@ -135,6 +161,7 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
             key={i}
             style={[
               styles.otpBox,
+              { width: (width - 80) / 6 },
               char && styles.otpBoxActive,
               isFocused && styles.otpBoxFocused,
               (error || isInvalidated) && styles.otpBoxError,
@@ -149,20 +176,61 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : "height"}
-      style={styles.container}
+      style={[styles.container, { paddingTop: insets.top }]}
     >
-      <ScrollView contentContainerStyle={styles.scrollContent} bounces={false}>
+      <StatusBar barStyle="dark-content" />
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        bounces={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.topBar}>
+          <TouchableOpacity
+            onPress={() => !isLoading && setOtpStep(false)}
+            disabled={isLoading}
+            style={styles.backButton}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Back to sign in"
+          >
+            <MaterialCommunityIcons
+              name={Platform.OS === "ios" ? "chevron-left" : "arrow-left"}
+              size={Platform.OS === "ios" ? 28 : 24}
+              color="#0F172A"
+            />
+          </TouchableOpacity>
+        </View>
+
         <View style={styles.content}>
-          <Text style={styles.title}>OTP Verification</Text>
+          <Text style={styles.title}>Enter verification code</Text>
           <Text style={styles.subtitle}>
-            We've sent a code to{" "}
-            <Text style={styles.phoneHighlight}>+91 {phoneNumber}</Text>
+            We sent a 6-digit code to{" "}
+            <Text style={styles.phoneInline}>{displayPhone}</Text>
           </Text>
+
+          <TouchableOpacity
+            onPress={handleChangePhone}
+            disabled={isLoading}
+            style={styles.changePhoneButton}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Change phone number"
+          >
+            <MaterialCommunityIcons
+              name="pencil-outline"
+              size={15}
+              color="#2563EB"
+              style={{ marginRight: 5 }}
+            />
+            <Text style={styles.changePhoneText}>Change phone number</Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             onPress={() => !isInvalidated && !isLoading && inputRef.current?.focus()}
             style={styles.otpRow}
             activeOpacity={1}
+            accessibilityRole="button"
+            accessibilityLabel="Enter 6-digit verification code"
           >
             {renderOtpBoxes()}
           </TouchableOpacity>
@@ -177,14 +245,15 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
             autoComplete="sms-otp"
             style={styles.hiddenInput}
             editable={!isInvalidated && !isLoading}
+            accessibilityLabel="6-digit verification code"
           />
 
           {error ? (
             <View style={styles.errorContainer}>
               <MaterialCommunityIcons
                 name="alert-circle"
-                size={20}
-                color="#EF4444"
+                size={18}
+                color="#DC2626"
               />
               <Text style={styles.errorText}>{error}</Text>
             </View>
@@ -203,8 +272,13 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
                 Resend code in <Text style={styles.timerText}>{timer}s</Text>
               </Text>
             ) : (
-              <TouchableOpacity onPress={handleResend}>
-                <Text style={styles.resendLink}>Resend OTP</Text>
+              <TouchableOpacity
+                onPress={handleResend}
+                style={styles.resendButton}
+                accessibilityRole="button"
+                accessibilityLabel="Resend verification code"
+              >
+                <Text style={styles.resendLink}>Resend code</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -221,37 +295,55 @@ export default function OTPScreen({ navigation }: { navigation: any }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#FFFFFF" },
-  scrollContent: { paddingHorizontal: 24, paddingTop: 60 },
-  content: { marginTop: 20, alignItems: "center" },
+  scrollContent: { paddingHorizontal: 24, paddingBottom: 32 },
+  topBar: {
+    height: 52,
+    justifyContent: "center",
+    marginTop: 8,
+  },
+  backButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  content: { marginTop: 24 },
   title: {
     fontSize: 28,
     fontWeight: "800",
-    color: "#1E293B",
-    marginBottom: 12,
+    color: "#0F172A",
+    letterSpacing: -0.5,
+    marginBottom: 8,
   },
   subtitle: {
     fontSize: 16,
     color: "#64748B",
-    textAlign: "center",
-    lineHeight: 24,
-    marginBottom: 16,
+    lineHeight: 23,
+    marginBottom: 10,
   },
-  phoneHighlight: { color: "#1E293B", fontWeight: "700" },
-  attemptsBadge: {
+  phoneInline: {
+    color: "#0F172A",
+    fontWeight: "700",
+  },
+  changePhoneButton: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
-    marginBottom: 28,
+    alignSelf: "flex-start",
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: "#EFF6FF",
+    marginBottom: 24,
   },
-  attemptsBadgeNormal: { backgroundColor: "#EFF6FF" },
-  attemptsBadgeWarning: { backgroundColor: "#FEF3C7" },
-  attemptsBadgeError: { backgroundColor: "#FEE2E2" },
-  attemptsText: { fontSize: 13, fontWeight: "600", marginLeft: 6 },
-  attemptsTextNormal: { color: "#2563EB" },
-  attemptsTextWarning: { color: "#D97706" },
-  attemptsTextError: { color: "#DC2626" },
+  changePhoneText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#2563EB",
+  },
   otpRow: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -259,56 +351,50 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   otpBox: {
-    width: (width - 80) / 6,
-    height: 60,
-    borderRadius: 12,
+    height: 58,
+    borderRadius: 14,
     backgroundColor: "#F8FAFC",
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: "#E2E8F0",
     justifyContent: "center",
     alignItems: "center",
   },
-  otpBoxActive: { borderColor: "#94A3B8" },
+  otpBoxActive: { borderColor: "#94A3B8", backgroundColor: "#FFFFFF" },
   otpBoxFocused: { borderColor: "#2563EB", backgroundColor: "#FFFFFF" },
   otpBoxError: { borderColor: "#EF4444", backgroundColor: "#FFF1F2" },
-  otpText: { fontSize: 24, fontWeight: "700", color: "#1E293B" },
+  otpText: { fontSize: 24, fontWeight: "700", color: "#0F172A" },
   hiddenInput: { position: "absolute", opacity: 0, width: 1 },
   errorContainer: {
     flexDirection: "row",
     alignItems: "center",
-    marginBottom: 20,
+    marginBottom: 16,
   },
   errorText: {
-    color: "#EF4444",
+    color: "#DC2626",
     fontSize: 14,
-    marginLeft: 6,
+    marginLeft: 8,
     fontWeight: "500",
+    flex: 1,
   },
   statusIndicator: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 14,
+    minHeight: 52,
     backgroundColor: "#EFF6FF",
-    borderRadius: 12,
-    marginTop: 15,
+    borderRadius: 14,
+    marginTop: 8,
     width: "100%",
   },
   statusText: {
     fontSize: 14,
     fontWeight: "600",
     color: "#2563EB",
-    marginLeft: 8,
+    marginLeft: 10,
   },
-  resendContainer: { marginTop: 30 },
-  resendText: { color: "#64748B", fontSize: 14 },
-  timerText: { color: "#1E293B", fontWeight: "600" },
-  resendLink: { color: "#2563EB", fontWeight: "700", fontSize: 14 },
-  devHint: {
-    marginTop: 40,
-    padding: 10,
-    backgroundColor: "#F1F5F9",
-    borderRadius: 8,
-  },
-  devHintText: { color: "#64748B", fontSize: 12, fontWeight: "600" },
+  resendContainer: { marginTop: 12, alignItems: "flex-start" },
+  resendText: { color: "#64748B", fontSize: 14, paddingVertical: 10 },
+  timerText: { color: "#0F172A", fontWeight: "700" },
+  resendButton: { minHeight: 44, justifyContent: "center" },
+  resendLink: { color: "#2563EB", fontWeight: "700", fontSize: 15 },
 });

@@ -1,185 +1,197 @@
 import React from "react";
-import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
+import { View, Text, StyleSheet, Pressable } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Scenario } from "../../../../api/roleplay";
+import { rp, DIFFICULTY_META, normalizeDifficulty } from "../theme";
 
 interface RoleplayCardProps {
   scenario: Scenario;
   remainingAttempts?: number;
+  totalAttempts?: number;
   onPressStart: (scenario: Scenario) => void;
 }
 
 export default function RoleplayCard({
   scenario,
   remainingAttempts,
+  totalAttempts,
   onPressStart,
 }: RoleplayCardProps) {
-  const getDifficultyColor = (diff?: string) => {
-    const lower = (diff || "").toLowerCase();
-    if (lower === "easy") return { bg: "#ECFDF5", text: "#059669", border: "#A7F3D0" };
-    if (lower === "hard") return { bg: "#FEF2F2", text: "#DC2626", border: "#FECACA" };
-    return { bg: "#EFF6FF", text: "#2563EB", border: "#BFDBFE" }; // Medium
-  };
+  const difficulty = normalizeDifficulty(scenario.difficulty);
+  const diff = DIFFICULTY_META[difficulty];
+  const minutes = scenario.maxDuration || 15;
 
-  const diffStyle = getDifficultyColor(scenario.difficulty);
-  const isOutOfAttempts = remainingAttempts !== undefined && remainingAttempts <= 0;
+  const hasAttempts = remainingAttempts !== undefined;
+  const isOutOfAttempts = hasAttempts && remainingAttempts! <= 0;
+  const attemptsText = hasAttempts
+    ? isOutOfAttempts
+      ? "No retries left"
+      : `${remainingAttempts} ${remainingAttempts === 1 ? "retry" : "retries"} left`
+    : null;
+  const progress =
+    hasAttempts && totalAttempts && totalAttempts > 0
+      ? Math.max(0, Math.min(1, remainingAttempts! / totalAttempts))
+      : null;
+
+  const a11yLabel = [
+    scenario.title,
+    `${difficulty} difficulty`,
+    `${minutes} minutes`,
+    attemptsText,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   return (
-    <View style={styles.cardContainer}>
-      {/* Header Badges */}
-      {/* <View style={styles.headerRow}>
-        <View style={styles.roleTag}>
-          <MaterialCommunityIcons name="account-tie" size={14} color="#6366F1" />
-          <Text style={styles.roleTagText} numberOfLines={1}>
-            {scenario.role || "Roleplay"}
-          </Text>
-        </View>
+    <View style={styles.card}>
+      <Text style={styles.title} accessibilityRole="header">
+        {scenario.title}
+      </Text>
 
-        <View style={[styles.diffBadge, { backgroundColor: diffStyle.bg, borderColor: diffStyle.border }]}>
-          <Text style={[styles.diffBadgeText, { color: diffStyle.text }]}>
-            {scenario.difficulty || "Medium"}
-          </Text>
-        </View>
-      </View> */}
-
-      {/* Scenario Title */}
-      <Text style={styles.titleText}>{scenario.title}</Text>
-
-      {/* Learner Brief Preview */}
-      {/* <Text style={styles.briefText} numberOfLines={2}>
-        {scenario.learnerBrief || scenario.description || "Interactive sales & communication scenario."}
-      </Text> */}
-
-      {/* Meta Specs (Duration, Cutoff Score, Attempts) */}
       <View style={styles.metaRow}>
-        <View style={styles.metaItem}>
-          <MaterialCommunityIcons name="clock-outline" size={14} color="#64748B" />
-          <Text style={styles.metaText}>{scenario.maxDuration || 15} mins   |</Text>
+        <View style={[styles.chip, { backgroundColor: diff.tint }]}>
+          <MaterialCommunityIcons
+            name={diff.icon as any}
+            size={16}
+            color={diff.color}
+            importantForAccessibility="no"
+            accessibilityElementsHidden
+          />
+          <Text style={[styles.chipText, { color: diff.color }]}>
+            {difficulty}
+          </Text>
         </View>
 
-        {/* <View style={styles.metaItem}>
-          <MaterialCommunityIcons name="target" size={14} color="#64748B" />
-          <Text style={styles.metaText}>Cutoff: {scenario.cutoffScore || scenario.passingScore || 60}%</Text>
-        </View> */}
+        <View style={styles.metaItem}>
+          <MaterialCommunityIcons
+            name="clock-outline"
+            size={16}
+            color={rp.color.textMuted}
+            importantForAccessibility="no"
+            accessibilityElementsHidden
+          />
+          <Text style={styles.metaText}>{minutes} min</Text>
+        </View>
 
-          <Text style={[styles.diffBadgeText, { color: diffStyle.text }]}>
-            {scenario.difficulty}
-          </Text>
-
-        {remainingAttempts !== undefined && (
+        {attemptsText ? (
           <View style={styles.metaItem}>
-            <MaterialCommunityIcons name="cached" size={14} color={isOutOfAttempts ? "#EF4444" : "#10B981"} />
-            <Text style={[styles.metaText, isOutOfAttempts && { color: "#EF4444", fontWeight: "700" }]}>
-              {remainingAttempts} retries left
+            <MaterialCommunityIcons
+              name={isOutOfAttempts ? "alert-circle-outline" : "refresh"}
+              size={16}
+              color={isOutOfAttempts ? rp.color.danger : rp.color.textMuted}
+              importantForAccessibility="no"
+              accessibilityElementsHidden
+            />
+            <Text
+              style={[
+                styles.metaText,
+                isOutOfAttempts && { color: rp.color.danger, fontWeight: "600" },
+              ]}>
+              {attemptsText}
             </Text>
           </View>
-        )}
+        ) : null}
       </View>
 
-      {/* Action Button */}
-      <TouchableOpacity
-        style={[styles.startButton, isOutOfAttempts && styles.disabledButton]}
-        activeOpacity={0.8}
+      {progress !== null ? (
+        <View style={styles.track} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <View
+            style={[
+              styles.fill,
+              {
+                width: `${progress * 100}%`,
+                backgroundColor: isOutOfAttempts ? rp.color.danger : rp.color.primary,
+              },
+            ]}
+          />
+        </View>
+      ) : null}
+
+      <Pressable
+        style={({ pressed }) => [
+          styles.button,
+          isOutOfAttempts && styles.buttonDisabled,
+          pressed && !isOutOfAttempts && styles.buttonPressed,
+        ]}
         disabled={isOutOfAttempts}
         onPress={() => onPressStart(scenario)}
-      >
-        <Text style={styles.startButtonText}>
-          {isOutOfAttempts ? "No Attempts Remaining" : "Start Roleplay Practice"}
+        accessibilityRole="button"
+        accessibilityLabel={
+          isOutOfAttempts ? `${scenario.title}, no attempts remaining` : `Start practice: ${a11yLabel}`
+        }
+        accessibilityState={{ disabled: isOutOfAttempts }}>
+        <Text style={[styles.buttonText, isOutOfAttempts && styles.buttonTextDisabled]}>
+          {isOutOfAttempts ? "No Attempts Remaining" : "Start Practice"}
         </Text>
         {!isOutOfAttempts && (
-          <MaterialCommunityIcons name="arrow-right" size={18} color="#FFFFFF" style={{ marginLeft: 6 }} />
+          <MaterialCommunityIcons
+            name="arrow-right"
+            size={18}
+            color={rp.color.onPrimary}
+            importantForAccessibility="no"
+            accessibilityElementsHidden
+          />
         )}
-      </TouchableOpacity>
+      </Pressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  cardContainer: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
+  card: {
+    backgroundColor: rp.color.surface,
+    borderRadius: rp.radius.lg,
+    padding: rp.space.lg,
+    marginBottom: rp.space.lg,
     borderWidth: 1,
-    borderColor: "#E2E8F0",
+    borderColor: rp.color.divider,
   },
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 10,
-  },
-  roleTag: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#EEF2FF",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    maxWidth: "70%",
-  },
-  roleTagText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#4F46E5",
-    marginLeft: 4,
-  },
-  diffBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  diffBadgeText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  titleText: {
+  title: {
     fontSize: 17,
-    fontWeight: "700",
-    color: "#0F172A",
-    marginBottom: 6,
-  },
-  briefText: {
-    fontSize: 13,
-    color: "#475569",
-    lineHeight: 18,
-    marginBottom: 14,
+    lineHeight: 24,
+    fontWeight: "600",
+    color: rp.color.text,
+    marginBottom: rp.space.md,
   },
   metaRow: {
     flexDirection: "row",
     alignItems: "center",
     flexWrap: "wrap",
-    gap: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: "#F1F5F9",
-    marginBottom: 14,
+    columnGap: rp.space.md,
+    rowGap: rp.space.sm,
   },
-  metaItem: {
+  chip: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: rp.radius.pill,
   },
-  metaText: {
-    fontSize: 12,
-    color: "#64748B",
-    marginLeft: 4,
-    fontWeight: "500",
+  chipText: { fontSize: 13, fontWeight: "600" },
+  metaItem: { flexDirection: "row", alignItems: "center", gap: 4 },
+  metaText: { fontSize: 13, color: rp.color.textMuted, fontWeight: "500" },
+  track: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: rp.color.divider,
+    marginTop: rp.space.md,
+    overflow: "hidden",
   },
-  startButton: {
-    backgroundColor: "#6366F1",
-    borderRadius: 12,
-    paddingVertical: 12,
+  fill: { height: "100%", borderRadius: 2 },
+  button: {
+    marginTop: rp.space.lg,
+    minHeight: rp.hit,
+    borderRadius: rp.radius.md,
+    backgroundColor: rp.color.primary,
     flexDirection: "row",
+    alignItems: "center",
     justifyContent: "center",
-    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: rp.space.lg,
   },
-  disabledButton: {
-    backgroundColor: "#CBD5E1",
-  },
-  startButtonText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "700",
-  },
+  buttonPressed: { opacity: 0.85 },
+  buttonDisabled: { backgroundColor: rp.color.disabledBg },
+  buttonText: { color: rp.color.onPrimary, fontSize: 15, fontWeight: "600" },
+  buttonTextDisabled: { color: rp.color.disabledText },
 });

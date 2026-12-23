@@ -359,7 +359,7 @@ export default function PodcastSection({
   const [activeIndex, setActiveIndex] = useState(-1);
 
   const progressBarWidth = useRef(0);
-  const transcriptScrollRef = useRef<ScrollView>(null);
+  const transcriptScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const itemHeights = useRef<Record<number, number>>({});
   const itemOffsets = useRef<Record<number, number>>({});
 

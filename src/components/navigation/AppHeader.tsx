@@ -6,6 +6,7 @@ import { useDrawer } from "../../contex/DrawerContext";
 import { useNotifications } from "../../contex/NotificationContext";
 import { useAuth } from "../../contex/AuthContext";
 import { useTenant } from "../../contex/TenantContext";
+import { LucidXLogo } from "../LucidXLogo";
 
 export default function AppHeader() {
   const insets = useSafeAreaInsets();
@@ -27,11 +28,7 @@ export default function AppHeader() {
               resizeMode="contain"
             />
           ) : (
-            <Image
-              source={require("../../../assets/logo.png")}
-              style={styles.logoImage}
-              resizeMode="contain"
-            />
+            <LucidXLogo size={30} variant="brand" />
           )}
           <Text style={styles.logoText} numberOfLines={1}>
             {company?.name || "Lucid"}

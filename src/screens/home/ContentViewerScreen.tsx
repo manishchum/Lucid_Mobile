@@ -21,11 +21,14 @@ import { useKeepAwake, activateKeepAwakeAsync, deactivateKeepAwake } from "expo-
 import { ContentItem } from "../../api/content-library/Dto";
 import AudioContentViewer from "../../components/content/AudioContentViewer";
 import { mediaCoordinator } from "../../utils/mediaCoordinator";
+import { useAuth } from "../../contex/AuthContext";
+import { shareContentLink } from "../../utils/shareContent";
 
 export default function ContentViewerScreen() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const route = useRoute<any>();
+  const { cachedUser } = useAuth();
   const isFocused = useIsFocused();
   const item: ContentItem = route.params?.item;
 
@@ -250,6 +253,15 @@ export default function ContentViewerScreen() {
         </TouchableOpacity>
         
         <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
+
+        <TouchableOpacity
+          style={styles.headerBtn}
+          onPress={() =>
+            shareContentLink({ item_ids: [item.id] }, cachedUser?.companyId ?? null)
+          }
+          accessibilityLabel="Share link">
+          <MaterialCommunityIcons name="link-variant" size={24} color="#3b82f6" />
+        </TouchableOpacity>
 
         <TouchableOpacity style={styles.headerBtn} onPress={handleDownload}>
           <MaterialCommunityIcons name="download" size={24} color="#3b82f6" />
