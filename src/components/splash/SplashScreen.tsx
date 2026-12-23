@@ -7,9 +7,10 @@ import {
   useWindowDimensions,
   StatusBar,
   Platform,
-  Image,
   Easing,
+  AccessibilityInfo,
 } from "react-native";
+import { LucidXLogo } from "../LucidXLogo";
 
 interface SplashScreenProps {
   isDataReady?: boolean;
@@ -119,35 +120,44 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       }),
     ]).start();
 
-    // 3. Continuous pulse animation for logo glow
-    const pulseLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(logoPulse, {
-          toValue: 1.05,
-          duration: 1100,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(logoPulse, {
-          toValue: 1,
-          duration: 1100,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    pulseLoop.start();
+    let pulseLoop: Animated.CompositeAnimation | null = null;
+    let shimmerLoop: Animated.CompositeAnimation | null = null;
 
-    // 4. Shimmer highlight loop across progress bar
-    const shimmerLoop = Animated.loop(
-      Animated.timing(shimmerAnim, {
-        toValue: 1,
-        duration: 1400,
-        easing: Easing.linear,
-        useNativeDriver: true,
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((reduceMotion) => {
+        if (reduceMotion) return;
+
+        // 3. Continuous pulse animation for logo glow
+        pulseLoop = Animated.loop(
+          Animated.sequence([
+            Animated.timing(logoPulse, {
+              toValue: 1.05,
+              duration: 1100,
+              easing: Easing.inOut(Easing.quad),
+              useNativeDriver: true,
+            }),
+            Animated.timing(logoPulse, {
+              toValue: 1,
+              duration: 1100,
+              easing: Easing.inOut(Easing.quad),
+              useNativeDriver: true,
+            }),
+          ])
+        );
+        pulseLoop.start();
+
+        // 4. Shimmer highlight loop across progress bar
+        shimmerLoop = Animated.loop(
+          Animated.timing(shimmerAnim, {
+            toValue: 1,
+            duration: 1400,
+            easing: Easing.linear,
+            useNativeDriver: true,
+          })
+        );
+        shimmerLoop.start();
       })
-    );
-    shimmerLoop.start();
+      .catch(() => {});
 
     // 5. Organic Multi-Stage Dynamic Progress (0% -> 35% -> 72% -> 94% -> 98% crawl)
     progressAnim.setValue(0);
@@ -210,8 +220,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       progressAnim.removeListener(listenerId);
       clearTimeout(minTimer);
       clearTimeout(maxSafetyTimer);
-      pulseLoop.stop();
-      shimmerLoop.stop();
+      pulseLoop?.stop();
+      shimmerLoop?.stop();
     };
   }, []);
 
@@ -334,11 +344,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             },
           ]}
         >
-          <Image
-            source={require("../../../assets/logo.png")}
-            style={styles.logoImage}
-            resizeMode="contain"
-          />
+          <LucidXLogo size={72} variant="brand" />
         </Animated.View>
 
         {/* App Title */}

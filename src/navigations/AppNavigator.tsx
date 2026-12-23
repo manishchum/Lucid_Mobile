@@ -9,6 +9,15 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useObserve } from "expo-observe";
 import * as ExpoSplashScreen from "expo-splash-screen";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  useFonts,
+  DMSans_400Regular,
+  DMSans_500Medium,
+  DMSans_600SemiBold,
+  DMSans_700Bold,
+} from "@expo-google-fonts/dm-sans";
+import { HAS_LOGGED_IN_KEY, HAS_SEEN_WELCOME_KEY } from "../constants/theme";
 
 import { useAuth } from "../contex/AuthContext";
 import { TenantProvider, useTenant } from "../contex/TenantContext";
@@ -25,7 +34,7 @@ import { PodcastMiniPlayer } from "../components/podcast/PodcastMiniPlayer";
 import { APP_ROUTES, STACK_ROUTES } from "./Routes";
 import { initMobileErrorReporting } from "../utils/errorReporter";
 import { initOfflineQueueListener } from "../utils/offlineQueue";
-import { SplashScreen } from "../components/splash/SplashScreen";
+import { LucidAnimatedSplash } from "../components/splash/LucidAnimatedSplash";
 import { homePerfMeter } from "../utils/homePerformanceMeter";
 import { parseShareToken } from "../utils/deepLinks";
 import { navigationRef } from "./NavigationService";
@@ -182,50 +191,47 @@ function AppNavigatorContent() {
     setIsNotificationsOpen,
   } = useDrawer();
 
-  const [isSplashActive, setIsSplashActive] = useState(false);
-  const isInitialStateSetRef = useRef(false);
-  const prevIsLoggedInRef = useRef<boolean | null>(null);
+  const [fontsLoaded, fontError] = useFonts({
+    DMSans_400Regular,
+    DMSans_500Medium,
+    DMSans_600SemiBold,
+    DMSans_700Bold,
+  });
+
+  const [isSplashActive, setIsSplashActive] = useState(true);
+  const [splashAnimDone, setSplashAnimDone] = useState(false);
+  const [splashLaidOut, setSplashLaidOut] = useState(false);
   const appStartTimeRef = useRef(Date.now());
 
+  const fontsReady = fontsLoaded || Boolean(fontError);
+
+  // Hide native expo-splash-screen only once DM Sans fonts are ready and LucidAnimatedSplash has laid out
   useEffect(() => {
-    if (isInitializing) return;
-
-    if (!isInitialStateSetRef.current) {
-      isInitialStateSetRef.current = true;
-      // Hide native Expo splash screen as soon as JS auth initialization is complete
+    if (fontsReady && splashLaidOut) {
+      homePerfMeter.markSplashStart();
       ExpoSplashScreen.hideAsync().catch(() => {});
-
-      if (isLoggedIn) {
-        // Scenario 2: Recurring user (already logged in) -> show animated splash screen
-        console.log("[AppNavigator] Launching recurring user flow -> showing splash screen");
-        homePerfMeter.markSplashStart();
-        setIsSplashActive(true);
-      } else {
-        // Scenario 1: First-time user / unauthenticated -> skip pre-login splash, go to login screen directly
-        console.log("[AppNavigator] Launching first-time / unauthenticated flow -> showing login screen");
-        setIsSplashActive(false);
-      }
-    } else {
-      // Handle post-login transition (unauthenticated -> authenticated)
-      if (prevIsLoggedInRef.current === false && isLoggedIn) {
-        console.log("[AppNavigator] Post-login transition detected -> triggering splash screen");
-        appStartTimeRef.current = Date.now();
-        homePerfMeter.markSplashStart();
-        setIsSplashActive(true);
-      }
     }
+  }, [fontsReady, splashLaidOut]);
 
-    prevIsLoggedInRef.current = isLoggedIn;
-  }, [isInitializing, isLoggedIn]);
+  // Dismiss splash overlay once both the 2.4s animation AND auth initialization complete
+  useEffect(() => {
+    if (splashAnimDone && !isInitializing && isSplashActive) {
+      const splashDuration = Date.now() - appStartTimeRef.current;
+      homePerfMeter.markSplashComplete();
+      console.log(
+        `[PerfMeter] 🚀 APP INITIALIZATION & SPLASH COMPLETED: Total Splash Active=${splashDuration}ms | IsLoggedIn=${isLoggedIn} | UserId=${cachedUser?.userId ?? "guest"}`
+      );
+      setIsSplashActive(false);
+    }
+  }, [splashAnimDone, isInitializing, isSplashActive, isLoggedIn, cachedUser]);
+
+  const handleSplashReady = useCallback(() => {
+    setSplashLaidOut(true);
+  }, []);
 
   const handleSplashComplete = useCallback(() => {
-    const splashDuration = Date.now() - appStartTimeRef.current;
-    homePerfMeter.markSplashComplete();
-    console.log(
-      `[PerfMeter] 🚀 APP INITIALIZATION & SPLASH COMPLETED: Total Splash Active=${splashDuration}ms | IsLoggedIn=${isLoggedIn} | UserId=${cachedUser?.userId ?? "guest"}`
-    );
-    setIsSplashActive(false);
-  }, [isLoggedIn, cachedUser]);
+    setSplashAnimDone(true);
+  }, []);
 
   const userId = cachedUser?.userId ?? null;
   const companyId = cachedUser?.companyId ?? null;
@@ -247,7 +253,13 @@ function AppNavigatorContent() {
   }, []);
 
   useEffect(() => {
-    if (!pendingShareToken || isInitializing || !isLoggedIn || isSplashActive) return;
+    if (
+      !pendingShareToken ||
+      isInitializing ||
+      !isLoggedIn ||
+      isSplashActive
+    )
+      return;
     let tries = 0;
     const timer = setInterval(() => {
       tries += 1;
@@ -297,28 +309,11 @@ function AppNavigatorContent() {
   );
   const progressPercentage = stats?.progressPercentage ?? 0;
 
-  // Data is fully ready when auth initialization completes AND if logged in, initial dashboard summary has finished fetching
-  const isDataReady = !isInitializing && (!isLoggedIn || !isDashboardLoading);
-
-  if (isInitializing) {
-    return <View style={{ flex: 1, backgroundColor: "#FFFFFF" }} />;
-  }
-
-  if (isSplashActive) {
-    return (
-      <SplashScreen
-        isDataReady={isDataReady}
-        onAnimationComplete={handleSplashComplete}
-        minimumDurationMs={800}
-        maxTimeoutMs={4500}
-      />
-    );
-  }
-
   return (
-    <View style={{ flex: 1 }}>
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
-        {isLoggedIn ? (
+    <View style={{ flex: 1, backgroundColor: "#FFFFFF" }}>
+      {!isInitializing ? (
+        <Stack.Navigator screenOptions={{ headerShown: false }}>
+          {isLoggedIn ? (
           <>
             <Stack.Screen name="AppTabs" component={BottomTabNavigator} />
             <Stack.Screen
@@ -440,6 +435,14 @@ function AppNavigatorContent() {
           <Stack.Screen name="Auth" component={AuthNavigator} />
         )}
       </Stack.Navigator>
+      ) : null}
+
+      {isSplashActive && fontsReady ? (
+        <LucidAnimatedSplash
+          onReady={handleSplashReady}
+          onComplete={handleSplashComplete}
+        />
+      ) : null}
 
       {/* Global Slide-out Drawer */}
       {isLoggedIn && <AppDrawer />}
