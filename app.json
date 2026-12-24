@@ -62,11 +62,6 @@
               "scheme": "https",
               "host": "*.workfloww.ai",
               "pathPrefix": "/content-library/share"
-            },
-            {
-              "scheme": "https",
-              "host": "lucid.workfloww.ai",
-              "pathPrefix": "/content-library/share"
             }
           ],
           "category": [
